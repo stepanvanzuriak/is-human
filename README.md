@@ -97,6 +97,18 @@ decides for their own clone, with `is-human share on`; `init` asks them.
 | Vim 9 | a plugin in `~/.vim/pack/is-human` | restart open Vims |
 | New clones | Git's `init.templateDir` | optional; tracks future clones without `init` |
 
+### VS Code
+
+There is no VS Code integration yet, but speed tracking works well with
+auto-save. Add this to your VS Code settings:
+
+```json
+"files.autoSave": "afterDelay"
+```
+
+The watcher then sees many small changes instead of one big one. A short paste
+or an accepted suggestion after a pause still looks `typed`.
+
 ### Adding a tool
 
 Implement `Adapter` in `src/adapters` and add it to `All`. A coding agent also
@@ -112,7 +124,7 @@ there on each save; `src/adapters/vim/is_human.vim` is a complete example.
   editor is connected.
 - Files an agent changes through shell commands are judged by speed, not marked
   `agent`.
-- Without a connected editor, save often: one big save after a long pause is
+- Without a connected editor, save often or use auto-save: one big save after a long pause is
   `unknown`.
 - Repositories that set `core.hooksPath` (such as Husky's) are not supported.
 - Linux is tested. macOS should work but is untested. Windows is not supported.
