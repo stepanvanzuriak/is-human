@@ -26,7 +26,7 @@ From then on, each commit prints a line like this:
     is-human report main..feature # any git log arguments
     is-human report --setup       # show reports on GitHub
     is-human share on|off         # include your commits in those reports
-    is-human mark agent [commit]  # say an agent wrote a commit's unknown lines
+    is-human mark agent [commit]  # an agent wrote its unknown and inserted lines
     is-human status               # what is tracked and connected
     is-human connect              # change which tools are connected
     is-human uninstall            # choose what to remove

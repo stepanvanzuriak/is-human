@@ -156,8 +156,8 @@ func (r *Repo) readNote(commit string) (n Note, ok bool) {
 	return n, err == nil && json.Unmarshal(out, &n) == nil
 }
 
-// markAgent records that an agent wrote the lines of a commit nobody saw being
-// written. Lines with evidence of their own keep it.
+// markAgent records that an agent wrote a commit's unknown and inserted lines.
+// Typed and moved lines stay: an agent did not write those.
 func (r *Repo) markAgent(commit string) (Counts, error) {
 	n, ok := r.readNote(commit)
 	if !ok {
@@ -167,8 +167,8 @@ func (r *Repo) markAgent(commit string) (Counts, error) {
 		}
 	}
 	for p, c := range n.Files {
-		c.Agent += c.Unknown
-		c.Unknown = 0
+		c.Agent += c.Unknown + c.Inserted
+		c.Unknown, c.Inserted = 0, 0
 		n.Files[p] = c
 	}
 	return n.total(), r.writeNote(commit, n)

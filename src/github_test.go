@@ -133,6 +133,9 @@ func TestReportsFromPushToPublishedPage(t *testing.T) {
 	dev.run("git", "commit", "-qm", "two")
 	dev.run("git", "push", "-q", "origin", "feature")
 	head := strings.TrimSpace(dev.run("git", "rev-parse", "HEAD"))
+	// A correction made after the push goes out with the next one.
+	dev.run(testBin, "mark", "agent", "HEAD")
+	dev.run("git", "push", "-q", "origin", "feature:refs/heads/again")
 	dev.run("git", "--git-dir", bare, "update-ref", "refs/pull/7/head", head)
 
 	// The workflow's side: a fresh checkout without hooks.
@@ -140,7 +143,7 @@ func TestReportsFromPushToPublishedPage(t *testing.T) {
 	dev.run("git", "clone", "-q", "git@github.com:o/r.git", ci.dir)
 	ci.extra = []string{"GITHUB_ACTIONS=true", "GITHUB_REPOSITORY=o/r"}
 	report := ci.run(testBin, "ci", "pr", "origin/main", head, "o/r")
-	if !strings.HasPrefix(report, commentMarker) || !strings.Contains(report, "| **All files** | 30 | – | 100% |") || strings.Contains(report, "no data") {
+	if !strings.HasPrefix(report, commentMarker) || !strings.Contains(report, "| **All files** | 30 | – | 67% | 33% |") || strings.Contains(report, "no data") {
 		t.Errorf("report:\n%s", report)
 	}
 	for _, name := range strings.Fields(ci.run("git", "for-each-ref", "--format=%(refname)", sharedPrefix)) {

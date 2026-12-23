@@ -19,7 +19,8 @@ const usage = `is-human estimates how much of your code was typed by a person.
   is-human report [--by commit|author|file] [git log arguments]
   is-human report --setup             show reports on GitHub: PR comment, badge, page
   is-human share [on|off]             include your commits in those reports
-  is-human mark agent [commit]        say that an agent wrote a commit's unknown lines
+  is-human mark agent [commit]        say that an agent wrote a commit's unknown and
+                                      inserted lines
   is-human status                     show what is tracked and connected
   is-human connect [tool ...]         choose which editors and agents to connect
   is-human uninstall [--local] [--global]

@@ -95,6 +95,11 @@ func (r *Repo) share(remote, url string, in io.Reader) error {
 		return err
 	}
 	send := map[string]string{}
+	for c := range sent { // results corrected since, for example by "mark agent"
+		if blob, ok := local[c]; ok && blob != sent[c] {
+			send[c] = blob
+		}
+	}
 	sc := bufio.NewScanner(in)
 	for sc.Scan() {
 		f := strings.Fields(sc.Text()) // local ref, local sha, remote ref, remote sha

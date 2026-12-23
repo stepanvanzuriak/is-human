@@ -279,7 +279,7 @@ func TestExistingHooksStillRunAndAreRestored(t *testing.T) {
 	}
 }
 
-func TestMarkAgentChangesOnlyUnknownAndSurvivesAmend(t *testing.T) {
+func TestMarkAgentKeepsTypedAndSurvivesAmend(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t, func(s *sandbox) { s.write("before.txt", block("early", 6)) })
 	s.expect("HEAD", Counts{Typed: 1, Unknown: 6})
@@ -289,4 +289,6 @@ func TestMarkAgentChangesOnlyUnknownAndSurvivesAmend(t *testing.T) {
 	s.run("git", "add", ".")
 	s.run("git", "commit", "-q", "--amend", "-m", "amended")
 	s.expect("HEAD", Counts{Typed: 1, Agent: 6, Inserted: 4})
+	s.run(testBin, "mark", "agent", "HEAD")
+	s.expect("HEAD", Counts{Typed: 1, Agent: 10})
 }
