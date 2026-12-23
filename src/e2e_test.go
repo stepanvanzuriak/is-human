@@ -278,3 +278,15 @@ func TestExistingHooksStillRunAndAreRestored(t *testing.T) {
 		t.Error("watcher still running")
 	}
 }
+
+func TestMarkAgentChangesOnlyUnknownAndSurvivesAmend(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t, func(s *sandbox) { s.write("before.txt", block("early", 6)) })
+	s.expect("HEAD", Counts{Typed: 1, Unknown: 6})
+	s.run(testBin, "mark", "agent")
+	s.expect("HEAD", Counts{Typed: 1, Agent: 6})
+	s.write("later.txt", block("later", 4))
+	s.run("git", "add", ".")
+	s.run("git", "commit", "-q", "--amend", "-m", "amended")
+	s.expect("HEAD", Counts{Typed: 1, Agent: 6, Inserted: 4})
+}

@@ -3,6 +3,7 @@ package ishuman
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"path"
@@ -153,6 +154,80 @@ func (r *Repo) writeNote(commit string, n Note) error {
 func (r *Repo) readNote(commit string) (n Note, ok bool) {
 	out, err := r.git("notes", "--ref="+notesRef, "show", commit)
 	return n, err == nil && json.Unmarshal(out, &n) == nil
+}
+
+// markAgent records that an agent wrote the lines of a commit nobody saw being
+// written. Lines with evidence of their own keep it.
+func (r *Repo) markAgent(commit string) (Counts, error) {
+	n, ok := r.readNote(commit)
+	if !ok {
+		var err error
+		if n, err = r.attribute(commit); err != nil {
+			return Counts{}, err
+		}
+	}
+	for p, c := range n.Files {
+		c.Agent += c.Unknown
+		c.Unknown = 0
+		n.Files[p] = c
+	}
+	return n.total(), r.writeNote(commit, n)
+}
+
+func cmdMark(args []string) error {
+	if len(args) < 1 || len(args) > 2 || args[0] != "agent" {
+		return errors.New("usage: is-human mark agent [commit]")
+	}
+	rev := "HEAD"
+	if len(args) == 2 {
+		rev = args[1]
+	}
+	r, err := findRepo(".")
+	if err != nil {
+		return err
+	}
+	out, err := r.git("rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
+	if err != nil {
+		return err
+	}
+	commit := strings.TrimSpace(string(out))
+	c, err := r.markAgent(commit)
+	if err != nil {
+		return err
+	}
+	done("%s  %s", commit[:7], c)
+	return nil
+}
+
+// amended keeps the results of files that an amend left alone, because the
+// old note may know more than the watcher does (see markAgent).
+func (r *Repo) amended(in io.Reader) error {
+	var from, to string
+	if n, _ := fmt.Fscan(in, &from, &to); n != 2 {
+		return nil
+	}
+	old, ok := r.readNote(from)
+	if !ok {
+		return nil
+	}
+	out, err := r.git("diff-tree", "-r", "-z", "--name-only", "--no-renames", from, to)
+	if err != nil {
+		return err
+	}
+	changed := map[string]bool{}
+	for _, p := range splitZ(out) {
+		changed[p] = true
+	}
+	n, ok := r.readNote(to)
+	if !ok {
+		n = Note{Version: 1, Files: map[string]Counts{}}
+	}
+	for p, c := range old.Files {
+		if !changed[p] {
+			n.Files[p] = c
+		}
+	}
+	return r.writeNote(to, n)
 }
 
 // rewritten carries notes over to rebased commits; squashed ones are summed.
