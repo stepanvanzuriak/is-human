@@ -43,7 +43,7 @@ Evidence comes from three places, best first:
 | Label | Meaning |
 |---|---|
 | typed | an editor saw it typed, or it appeared at typing speed |
-| inserted | an editor saw it pasted or completed, or it was too fast to type |
+| inserted | an editor saw it pasted or completed, it was too fast to type, or a large change hit three or more files at once |
 | agent | a coding agent reported writing it |
 | moved | existing code cut from one place and put in another |
 | unknown | not seen, came from Git, or the evidence is inconclusive |
@@ -108,6 +108,8 @@ there on each save; `src/adapters/vim/is_human.vim` is a complete example.
 
 - This is an estimate and easy to fool. Do not use it to judge people.
 - `inserted` does not say where the text came from: it can be your own snippet.
+- "Save all" after a lot of typing in several files looks `inserted` unless your
+  editor is connected.
 - Files an agent changes through shell commands are judged by speed, not marked
   `agent`.
 - Without a connected editor, save often: one big save after a long pause is

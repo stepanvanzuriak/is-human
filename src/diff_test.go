@@ -2,6 +2,7 @@ package ishuman
 
 import (
 	"math/rand"
+	"strings"
 	"testing"
 	"time"
 )
@@ -54,18 +55,22 @@ func TestMatchIsAnOptimalAlignment(t *testing.T) {
 func TestClassify(t *testing.T) {
 	for _, c := range []struct {
 		chars   int
+		files   int
 		elapsed time.Duration
 		sure    bool
 		want    Label
 	}{
-		{5, 0, true, Typed},
-		{100, 20 * time.Second, true, Typed},
-		{2000, 4 * time.Second, true, Inserted},
-		{2000, 4 * time.Second, false, Unknown},
-		{2000, time.Hour, true, Unknown},
+		{5, 1, 0, true, Typed},
+		{100, 1, 20 * time.Second, true, Typed},
+		{2000, 1, 4 * time.Second, true, Inserted},
+		{2000, 1, 4 * time.Second, false, Unknown},
+		{2000, 1, time.Hour, true, Unknown},
+		{690, 6, 148 * time.Second, true, Inserted}, // a script editing many files
+		{690, 2, 148 * time.Second, true, Unknown},
+		{100, 6, 148 * time.Second, true, Typed}, // a small rename, then save all
 	} {
-		if got := classify(c.chars, c.elapsed, c.sure); got != c.want {
-			t.Errorf("classify(%d, %v, %v) = %s, want %s", c.chars, c.elapsed, c.sure, got, c.want)
+		if got := classify(c.chars, c.files, c.elapsed, c.sure); got != c.want {
+			t.Errorf("classify(%d, %d, %v, %v) = %s, want %s", c.chars, c.files, c.elapsed, c.sure, got, c.want)
 		}
 	}
 }
@@ -75,5 +80,23 @@ func TestSmallTweakKeepsAuthor(t *testing.T) {
 	got := apply([]Change{{Path: "a", Old: old, New: []string{"total:=computeTotal(item)"}}}, Memory{}, time.Now(), time.Minute, true)
 	if got[0][0].Label != Inserted {
 		t.Errorf("got %q", got[0][0].Label)
+	}
+}
+
+func TestOnlyFilesWithNewTextCountAsMany(t *testing.T) {
+	long := func(name string) []string {
+		var keys []string
+		for _, l := range strings.Split(block(name, 6), "\n") {
+			keys = append(keys, strings.Join(strings.Fields(l), ""))
+		}
+		return keys
+	}
+	changes := []Change{{Path: "a", New: long("a")}, {Path: "b", New: long("b")}, {Path: "c", New: nil}}
+	if got := apply(changes, Memory{}, time.Now(), time.Hour, true)[0][0].Label; got != Unknown {
+		t.Errorf("two files: %q", got)
+	}
+	changes[2].New = long("c")
+	if got := apply(changes, Memory{}, time.Now(), time.Hour, true)[0][0].Label; got != Inserted {
+		t.Errorf("three files: %q", got)
 	}
 }

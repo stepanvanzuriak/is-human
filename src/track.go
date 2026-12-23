@@ -17,6 +17,7 @@ const (
 	maxTypingRate  = 15.0 // non-blank characters per second
 	tinyEdit       = 20   // below this, speed says nothing: assume a person
 	maxHumanSave   = 400  // a bigger single save could be typing or a slow agent
+	manyFiles      = 3    // a person rarely changes this many files at one moment
 	moveMemory     = 10 * time.Minute
 	minMoveLen     = 8 // shorter lines ("}", "else") are too common to track
 	evidenceWindow = 5 * time.Second
@@ -44,11 +45,15 @@ func baseline(keys []string) []Line {
 	return lines
 }
 
-// classify decides who produced a batch of new characters. sure is false when
-// we have not watched long enough to trust the elapsed time.
-func classify(chars int, elapsed time.Duration, sure bool) Label {
+// classify decides how a batch of new characters, spread over some files, was
+// produced. sure is false when we have not watched long enough to trust the
+// elapsed time.
+func classify(chars, files int, elapsed time.Duration, sure bool) Label {
 	if chars <= tinyEdit {
 		return Typed
+	}
+	if chars > maxHumanSave && files >= manyFiles {
+		return Inserted
 	}
 	if float64(chars) > maxTypingRate*elapsed.Seconds() {
 		if sure {
@@ -162,7 +167,13 @@ func apply(changes []Change, mem Memory, now time.Time, elapsed time.Duration, s
 		}
 	}
 
-	label := classify(total, elapsed, sure)
+	files := 0
+	for _, p := range pending {
+		if len(p) > 0 {
+			files++
+		}
+	}
+	label := classify(total, files, elapsed, sure)
 	for c := range changes {
 		for _, p := range pending[c] {
 			l := &results[c][p.index]
