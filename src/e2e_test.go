@@ -152,6 +152,12 @@ func TestTypingBulkAndPartialCommit(t *testing.T) {
 	if !strings.Contains(out, "Total: 44 lines") {
 		t.Errorf("report:\n%s", out)
 	}
+	for _, args := range [][]string{{"-1"}, {"--by=file", "-n", "1"}, {"HEAD~1..", "--by", "author"}, {"-1", "--", "src"}} {
+		out := s.run(testBin, append([]string{"report"}, args...)...)
+		if !strings.Contains(out, "Total: 40 lines") {
+			t.Errorf("report %v:\n%s", args, out)
+		}
+	}
 	if st := s.run("git", "status", "--porcelain"); st != "" {
 		t.Errorf("working tree is not clean: %s", st)
 	}

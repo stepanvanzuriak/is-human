@@ -81,10 +81,35 @@ func Run(args []string) error {
 	return err
 }
 
+// splitReportArgs separates our own flags from the arguments for git log.
+func splitReportArgs(args []string) (ours, git []string) {
+	for i := 0; i < len(args); i++ {
+		name, _, hasValue := strings.Cut(strings.TrimLeft(args[i], "-"), "=")
+		switch {
+		case args[i] == "--":
+			return ours, append(git, args[i:]...)
+		case !strings.HasPrefix(args[i], "-"):
+			git = append(git, args[i])
+		case name == "setup" || name == "h" || name == "help":
+			ours = append(ours, args[i])
+		case name == "by" || name == "github":
+			ours = append(ours, args[i])
+			if !hasValue && i+1 < len(args) {
+				i++
+				ours = append(ours, args[i])
+			}
+		default:
+			git = append(git, args[i])
+		}
+	}
+	return ours, git
+}
+
 func cmdReport(args []string) error {
+	args, rest := splitReportArgs(args)
 	var by, github string
 	var setup bool
-	rest, err := parse("report", args, func(f *flag.FlagSet) {
+	_, err := parse("report", args, func(f *flag.FlagSet) {
 		f.StringVar(&by, "by", "commit", "group by commit, author or file")
 		f.BoolVar(&setup, "setup", false, "choose where to show reports, such as GitHub")
 		f.StringVar(&github, "github", "", "set up GitHub without questions: any of pr,badge,page,policy, or none")
