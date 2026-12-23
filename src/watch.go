@@ -1,0 +1,384 @@
+package ishuman
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/fsnotify/fsnotify"
+)
+
+const (
+	settle      = 250 * time.Millisecond // quiet time before a batch is processed
+	maxLockWait = 30 * time.Second       // ignore an index.lock older than this
+	warmUp      = time.Minute
+	maxFileSize = 1 << 20
+)
+
+type watcher struct {
+	repo    *Repo
+	fs      *fsnotify.Watcher
+	pending map[string]bool
+	first   time.Time // first and last event of the pending batch
+	last    time.Time
+	mem     Memory
+
+	started      time.Time
+	activity     time.Time // previous batch of edits
+	prevActivity time.Time
+	lastBatch    []string
+}
+
+func runWatcher(r *Repo) error {
+	lock, err := r.lockWatcher()
+	if err != nil || lock == nil {
+		return err
+	}
+	defer lock.Close()
+	fw, err := fsnotify.NewWatcher()
+	if err != nil {
+		return err
+	}
+	defer fw.Close()
+	now := time.Now()
+	w := &watcher{repo: r, fs: fw, pending: map[string]bool{}, mem: Memory{},
+		started: now, activity: now, prevActivity: now}
+
+	// Requests left by processes that gave up waiting.
+	for _, dir := range []string{"req", "tmp"} {
+		if old, err := os.ReadDir(r.state(dir)); err == nil {
+			for _, e := range old {
+				os.Remove(r.state(dir, e.Name()))
+			}
+		}
+	}
+	if err := fw.Add(r.state("req")); err != nil {
+		return err
+	}
+	if err := w.addTree(r.Root, false); err != nil {
+		return err
+	}
+	if err := w.resync(); err != nil {
+		return err
+	}
+	if err := os.WriteFile(r.state("ready"), fmt.Append(nil, os.Getpid()), 0o600); err != nil {
+		return err
+	}
+	defer os.Remove(r.state("ready"))
+	return w.loop()
+}
+
+func (w *watcher) loop() error {
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	alive := time.NewTicker(5 * time.Second)
+	defer alive.Stop()
+	reqDir := w.repo.state("req")
+	for {
+		select {
+		case ev, ok := <-w.fs.Events:
+			if !ok {
+				return nil
+			}
+			if filepath.Dir(ev.Name) == reqDir {
+				if ev.Has(fsnotify.Create) && w.handle(ev.Name) {
+					return nil
+				}
+				continue
+			}
+			w.event(ev)
+		case err := <-w.fs.Errors:
+			log.Print("watch: ", err)
+			if errors.Is(err, fsnotify.ErrEventOverflow) {
+				clear(w.pending)
+				if err := w.resync(); err != nil {
+					log.Print("resync: ", err)
+				}
+			}
+		case <-tick.C:
+			if len(w.pending) > 0 && time.Since(w.last) > settle && !w.gitBusy() {
+				w.flush(false)
+			}
+		case <-alive.C:
+			if !w.repo.installed() { // repository deleted or uninstalled
+				return nil
+			}
+		}
+	}
+}
+
+// gitBusy reports whether git is mid-operation. The post-index-change hook
+// tells us afterwards whether it touched the working tree.
+func (w *watcher) gitBusy() bool {
+	st, err := os.Stat(filepath.Join(w.repo.GitDir, "index.lock"))
+	return err == nil && time.Since(st.ModTime()) < maxLockWait
+}
+
+func (w *watcher) handle(req string) (stop bool) {
+	defer os.Remove(req) // tells the sender we are done
+	var q Request
+	data, err := os.ReadFile(req)
+	if err != nil || json.Unmarshal(data, &q) != nil {
+		return false
+	}
+	switch q.Kind {
+	case "stop":
+		w.flush(false)
+		return true
+	case "git":
+		w.flush(true)
+	case "flush":
+		w.flush(false)
+	case "editor":
+		seen := map[string]Label{}
+		for text, l := range q.Lines {
+			if l == Typed || l == Inserted {
+				seen[strings.Join(strings.Fields(text), "")] = l
+			}
+		}
+		w.flush(false)
+		w.evidence(q.Path, func(key string) Label { return seen[key] })
+	case "agent":
+		w.flush(false)
+		w.evidence(q.Path, func(string) Label { return Agent })
+		// An agent's edit must not eat into the time a person has been typing.
+		if len(w.lastBatch) == 1 && w.lastBatch[0] == q.Path {
+			w.activity = w.prevActivity
+		}
+	}
+	return false
+}
+
+func (w *watcher) evidence(path string, label func(key string) Label) {
+	if lines, ok := w.repo.load(path); ok {
+		relabel(lines, time.Now(), label)
+		w.check(w.repo.save(path, lines))
+	}
+}
+
+func (w *watcher) check(err error) {
+	if err != nil {
+		log.Print(err)
+	}
+}
+
+func (w *watcher) event(ev fsnotify.Event) {
+	if ev.Op == fsnotify.Chmod {
+		return
+	}
+	if ev.Has(fsnotify.Create) {
+		if st, err := os.Lstat(ev.Name); err == nil && st.IsDir() {
+			w.check(w.addTree(ev.Name, true))
+			return
+		}
+	}
+	w.queue(ev.Name)
+}
+
+func (w *watcher) queue(abs string) {
+	rel, err := filepath.Rel(w.repo.Root, abs)
+	if err != nil || rel == ".git" || strings.HasPrefix(rel, "..") {
+		return
+	}
+	w.last = time.Now()
+	if len(w.pending) == 0 {
+		w.first = w.last
+	}
+	w.pending[filepath.ToSlash(rel)] = true
+}
+
+// addTree watches dir and its non-ignored subdirectories. For directories that
+// appear while running, files already inside are queued as changes.
+func (w *watcher) addTree(dir string, queue bool) error {
+	out, err := w.repo.git("ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory")
+	if err != nil {
+		return err
+	}
+	ignored := map[string]bool{}
+	for _, p := range splitZ(out) {
+		ignored[strings.TrimSuffix(p, "/")] = true
+	}
+	return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		rel, _ := filepath.Rel(w.repo.Root, p)
+		if !d.IsDir() {
+			if queue {
+				w.queue(p)
+			}
+			return nil
+		}
+		if d.Name() == ".git" || ignored[filepath.ToSlash(rel)] {
+			return filepath.SkipDir
+		}
+		if p != w.repo.Root {
+			if _, err := os.Lstat(filepath.Join(p, ".git")); err == nil {
+				return filepath.SkipDir // submodule or nested repository
+			}
+		}
+		return w.fs.Add(p)
+	})
+}
+
+// read returns a file's lines, or ok=false if it is not trackable text.
+func (w *watcher) read(path string) (keys []string, exists, ok bool) {
+	abs := filepath.Join(w.repo.Root, path)
+	st, err := os.Lstat(abs)
+	if err != nil {
+		return nil, false, true
+	}
+	if !st.Mode().IsRegular() || st.Size() > maxFileSize {
+		return nil, true, false
+	}
+	data, err := os.ReadFile(abs)
+	if err != nil {
+		return nil, !os.IsNotExist(err), os.IsNotExist(err)
+	}
+	if isBinary(data) {
+		return nil, true, false
+	}
+	return lineKeys(data), true, true
+}
+
+func isBinary(data []byte) bool { return bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0 }
+
+// resync accounts for whatever happened while nobody was watching: those lines
+// get no label.
+func (w *watcher) resync() error {
+	out, err := w.repo.git("status", "--porcelain", "-z", "-uall", "--no-renames")
+	if err != nil {
+		return err
+	}
+	paths := map[string]bool{}
+	for _, e := range splitZ(out) {
+		if len(e) > 3 {
+			paths[e[3:]] = true
+		}
+	}
+	entries, err := os.ReadDir(w.repo.state("files"))
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		var s fileState
+		data, err := os.ReadFile(w.repo.state("files", e.Name()))
+		if err == nil && json.Unmarshal(data, &s) == nil {
+			paths[s.Path] = true
+		}
+	}
+	for p := range paths {
+		keys, exists, ok := w.read(p)
+		if !exists || !ok {
+			os.Remove(w.repo.statePath(p))
+			continue
+		}
+		old, _ := w.repo.load(p)
+		next := apply([]Change{{Path: p, Old: old, New: keys, FromGit: true}}, Memory{}, time.Now(), 0, false)
+		if err := w.repo.save(p, next[0]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// flush labels all pending changes as one batch.
+func (w *watcher) flush(fromGit bool) {
+	if len(w.pending) == 0 {
+		return
+	}
+	var paths []string
+	for p := range w.pending {
+		paths = append(paths, p)
+	}
+	clear(w.pending)
+	// check-ignore exits 1 when nothing is ignored, so its error is no signal.
+	out, _ := gitIn(w.repo.Root, strings.NewReader(strings.Join(paths, "\x00")+"\x00"), "check-ignore", "-z", "--stdin")
+	ignored := map[string]bool{}
+	for _, p := range splitZ(out) {
+		ignored[p] = true
+	}
+	var heads []string
+	for _, p := range paths {
+		heads = append(heads, "HEAD:"+p)
+	}
+	head, err := w.repo.blobs(heads)
+	if err != nil {
+		log.Print(err)
+		head = map[string][]byte{}
+	}
+
+	var changes []Change
+	var gone []bool
+	edited := false
+	for _, p := range paths {
+		if ignored[p] {
+			continue
+		}
+		keys, exists, ok := w.read(p)
+		if !ok {
+			continue
+		}
+		committed, inHead := head["HEAD:"+p]
+		headKeys := lineKeys(committed)
+		old, known := w.repo.load(p)
+		if !known {
+			if !exists && !inHead {
+				continue // temporary file
+			}
+			if !fromGit {
+				old = baseline(headKeys)
+			}
+		}
+		if known && exists && equal(keysOf(old), keys) {
+			continue
+		}
+		// Content identical to HEAD was restored by git, not written.
+		restored := inHead && exists && equal(headKeys, keys)
+		changes = append(changes, Change{p, old, keys, fromGit || restored})
+		gone = append(gone, !exists)
+		edited = edited || !(fromGit || restored)
+	}
+	if len(changes) == 0 {
+		return
+	}
+
+	elapsed := w.first.Sub(w.activity)
+	sure := w.activity != w.started || elapsed > warmUp
+	results := apply(changes, w.mem, time.Now(), elapsed, sure)
+	w.lastBatch = nil
+	for i, ch := range changes {
+		w.lastBatch = append(w.lastBatch, ch.Path)
+		if gone[i] {
+			os.Remove(w.repo.statePath(ch.Path))
+		} else {
+			w.check(w.repo.save(ch.Path, results[i]))
+		}
+	}
+	w.prevActivity = w.activity
+	if edited {
+		w.activity = w.last
+	}
+}
+
+func equal(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}

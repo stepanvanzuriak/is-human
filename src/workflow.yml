@@ -1,0 +1,79 @@
+# is-human reports: @PARTS@
+# Made by "is-human report --setup"; run that again to change it.
+name: is-human
+
+on:
+#if pr
+  pull_request:
+#end
+#if publish
+  push:
+    branches: [@BRANCH@]
+#end
+
+permissions:
+  contents: read
+
+jobs:
+#if pr
+  pull-request:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+      - run: go install github.com/stepanvanzuriak/is-human@@VERSION@
+      - name: Write the report
+        env:
+          BASE: origin/${{ github.base_ref }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          "$(go env GOPATH)/bin/is-human" ci pr "$BASE" "$HEAD" "$HEAD_REPO" > "$RUNNER_TEMP/report.md"
+          cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Comment on the pull request
+        # GitHub does not let workflows comment on pull requests from forks.
+        if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          comments="repos/$GITHUB_REPOSITORY/issues/$PR/comments"
+          id=$(gh api "$comments" --paginate --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- is-human -->"))) | .id' | head -n 1)
+          if [ -n "$id" ]; then
+            gh api --silent -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@"$RUNNER_TEMP/report.md"
+          else
+            gh api --silent "$comments" -F body=@"$RUNNER_TEMP/report.md"
+          fi
+#end
+#if publish
+  publish:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    concurrency: is-human-publish
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+      - run: go install github.com/stepanvanzuriak/is-human@@VERSION@
+      - name: Update the report branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          "$(go env GOPATH)/bin/is-human" ci publish @PUBLISH@
+#end
