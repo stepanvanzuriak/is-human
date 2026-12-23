@@ -14,6 +14,7 @@ import (
 const (
 	hookMark   = "# installed by is-human"
 	prevSuffix = ".before-is-human"
+	gitAlias   = `!"$(git rev-parse --git-common-dir)/is-human/bin/is-human"`
 )
 
 var hookNames = []string{"pre-commit", "post-commit", "post-rewrite", "post-index-change", "post-checkout", "post-merge", "pre-push"}
@@ -90,6 +91,10 @@ func (r *Repo) install() error {
 			return err
 		}
 	}
+	// Makes "git is-human" work here even if the program is not on the PATH.
+	if _, err := r.git("config", "--local", "alias.is-human", gitAlias); err != nil {
+		return err
+	}
 	if err := r.ensure(); err != nil {
 		return err
 	}
@@ -119,6 +124,9 @@ func (r *Repo) uninstall() error {
 		}
 	}
 	r.git("config", "--local", "--remove-section", "is-human") // fails if there is none
+	if r.config("alias.is-human") == gitAlias {
+		r.git("config", "--local", "--unset", "alias.is-human")
+	}
 	if err := os.RemoveAll(r.state()); err != nil {
 		return err
 	}

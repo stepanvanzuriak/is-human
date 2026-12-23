@@ -17,9 +17,11 @@ import (
 // for editors and agents to call, and a little memory for the setup screens.
 type Global struct {
 	dir    string
-	Asked  []string `json:"asked"` // adapters the user has already decided on
+	Asked  []string `json:"asked"` // home folder adapters the user has decided on
 	Repos  []string `json:"repos"` // working trees where init was run
 	adapts []adapters.Adapter
+	legacy []adapters.Adapter // agents an earlier version set up in the home folder
+	repo   *Repo              // the tracked repository we are in, if any
 }
 
 func openGlobal() (*Global, error) {
@@ -32,7 +34,12 @@ func openGlobal() (*Global, error) {
 		data = filepath.Join(home, ".local", "share")
 	}
 	g := &Global{dir: filepath.Join(data, "is-human")}
-	g.adapts = append(adapters.All(home), newClones{g})
+	if r, err := findRepo("."); err == nil && r.installed() {
+		g.repo = r
+		g.adapts = append(adapters.Project(home, r.Root), setupScript{r.Root})
+	}
+	g.adapts = append(append(g.adapts, adapters.User(home)...), newClones{g})
+	g.legacy = adapters.Legacy(home)
 	raw, err := os.ReadFile(g.path("config.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return g, nil
@@ -100,7 +107,47 @@ func (g *Global) adapter(id string) (adapters.Adapter, bool) {
 	return nil, false
 }
 
+// asked and setAsked remember decisions, per repository for project adapters.
+func (g *Global) asked(a adapters.Adapter) bool {
+	if a.Info().Project {
+		return slices.Contains(strings.Fields(g.repo.config("is-human.asked")), a.Info().ID)
+	}
+	return slices.Contains(g.Asked, a.Info().ID)
+}
+
+func (g *Global) setAsked(a adapters.Adapter) error {
+	if g.asked(a) {
+		return nil
+	}
+	id := a.Info().ID
+	if a.Info().Project {
+		_, err := g.repo.git("config", "--local", "is-human.asked", strings.TrimSpace(g.repo.config("is-human.asked")+" "+id))
+		return err
+	}
+	g.Asked = append(g.Asked, id)
+	return g.save()
+}
+
+// old returns the connected home folder setup that a replaces, or nil.
+func (g *Global) old(a adapters.Adapter) adapters.Adapter {
+	for _, l := range g.legacy {
+		if a.Info().Project && l.Info().ID == a.Info().ID && l.Connected() {
+			return l
+		}
+	}
+	return nil
+}
+
+func (g *Global) usesHome() bool {
+	return slices.ContainsFunc(append(slices.Clone(g.adapts), g.legacy...), func(a adapters.Adapter) bool {
+		return !a.Info().Project && a.Connected()
+	})
+}
+
 func (g *Global) connect(a adapters.Adapter) error {
+	if a.Info().Project {
+		return a.Connect("")
+	}
 	if err := fileutil.CopySelf(g.binary()); err != nil {
 		return err
 	}
@@ -111,19 +158,20 @@ func (g *Global) connect(a adapters.Adapter) error {
 func (g *Global) refresh() error {
 	var errs []error
 	for _, a := range g.adapts {
-		if a.Connected() {
+		if a.Connected() && !a.Info().Pinned {
 			errs = append(errs, g.connect(a))
 		}
+	}
+	if g.usesHome() {
+		errs = append(errs, fileutil.CopySelf(g.binary()))
 	}
 	return errors.Join(errs...)
 }
 
 // cleanUp deletes the global files once nothing uses them.
 func (g *Global) cleanUp() error {
-	for _, a := range g.adapts {
-		if a.Connected() {
-			return nil
-		}
+	if g.usesHome() {
+		return nil
 	}
 	if len(g.otherRepos("")) > 0 {
 		return os.RemoveAll(g.path("bin"))

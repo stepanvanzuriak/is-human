@@ -22,10 +22,12 @@ func cmdCI(args []string) error {
 		text, err := r.pullRequestReport(args[1], args[2], args[3])
 		fmt.Print(text)
 		return err
+	case len(args) == 4 && args[0] == "check":
+		return r.check(args[1], args[2], args[3])
 	case len(args) > 1 && args[0] == "publish":
 		return r.publish(args[1:])
 	}
-	return errors.New("usage: is-human ci pr <base> <head> <head repository> | ci publish <badge|page> ...")
+	return errors.New("usage: is-human ci pr|check <base> <head> <head repository> | ci publish <badge|page> ...")
 }
 
 const forkPrefix = "refs/notes/is-human-fork/"
@@ -76,19 +78,24 @@ func sum(commits []string, sources ...map[string]Note) (total Note, missing int)
 	return total, missing
 }
 
+// pullRequest returns a pull request's commits and the notes about them, from
+// the project and from the contributor's fork.
+func (r *Repo) pullRequest(base, head, headRepo string) (commits []string, notes, fork map[string]Note, err error) {
+	if err = r.fetchShared(); err != nil {
+		return
+	}
+	if notes, err = r.readShared(sharedPrefix); err != nil {
+		return
+	}
+	if fork, err = r.fetchFork(headRepo); err != nil {
+		return
+	}
+	commits, err = r.commits(base + ".." + head)
+	return
+}
+
 func (r *Repo) pullRequestReport(base, head, headRepo string) (string, error) {
-	if err := r.fetchShared(); err != nil {
-		return "", err
-	}
-	notes, err := r.readShared(sharedPrefix)
-	if err != nil {
-		return "", err
-	}
-	fork, err := r.fetchFork(headRepo)
-	if err != nil {
-		return "", err
-	}
-	commits, err := r.commits(base + ".." + head)
+	commits, notes, fork, err := r.pullRequest(base, head, headRepo)
 	if err != nil {
 		return "", err
 	}
@@ -96,7 +103,7 @@ func (r *Repo) pullRequestReport(base, head, headRepo string) (string, error) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n### How this pull request was written\n\n", commentMarker)
 	if total.total().total() == 0 {
-		b.WriteString("There is no is-human data for these commits. To include yours, run `is-human init` and `is-human share on` before committing, then push.\n")
+		fmt.Fprintf(&b, "There is no is-human data for these commits. To include yours, run `%s` and `git is-human share on` before committing, then push.\n", r.joinCommand())
 		return b.String(), nil
 	}
 	writeTable(&b, "File", []row{{"**All files**", total.total()}}, fileRows(total, 15))

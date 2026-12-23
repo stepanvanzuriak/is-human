@@ -185,7 +185,7 @@ func (r *Repo) running() bool {
 
 // ensure starts the watcher in the background unless it is already running.
 func (r *Repo) ensure() error {
-	for _, d := range []string{"files", "req", "tmp"} {
+	for _, d := range []string{"files", "req", "tmp", "cmd"} {
 		if err := os.MkdirAll(r.state(d), 0o700); err != nil {
 			return err
 		}
@@ -220,8 +220,10 @@ func waitFor(limit time.Duration, done func() bool) bool {
 }
 
 type Request struct {
-	Kind string `json:"kind"` // flush, git, agent, editor, stop
+	Kind string `json:"kind"` // flush, git, agent, command, editor, stop
 	Path string `json:"path,omitempty"`
+	// Since is when an agent's command started (unix ms), for kind command.
+	Since int64 `json:"since,omitempty"`
 	// Lines maps line text to "typed" or "inserted", for kind editor.
 	Lines map[string]Label `json:"lines,omitempty"`
 }

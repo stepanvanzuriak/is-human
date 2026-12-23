@@ -30,10 +30,8 @@ type watcher struct {
 	last    time.Time
 	mem     Memory
 
-	started      time.Time
-	activity     time.Time // previous batch of edits
-	prevActivity time.Time
-	lastBatch    []string
+	started time.Time
+	edits   []time.Time // when recent batches of edits happened
 }
 
 func runWatcher(r *Repo) error {
@@ -47,15 +45,22 @@ func runWatcher(r *Repo) error {
 		return err
 	}
 	defer fw.Close()
-	now := time.Now()
 	w := &watcher{repo: r, fs: fw, pending: map[string]bool{}, mem: Memory{},
-		started: now, activity: now, prevActivity: now}
+		started: time.Now()}
 
 	// Requests left by processes that gave up waiting.
 	for _, dir := range []string{"req", "tmp"} {
 		if old, err := os.ReadDir(r.state(dir)); err == nil {
 			for _, e := range old {
 				os.Remove(r.state(dir, e.Name()))
+			}
+		}
+	}
+	// Commands whose end was never reported.
+	if old, err := os.ReadDir(r.state("cmd")); err == nil {
+		for _, e := range old {
+			if st, err := e.Info(); err == nil && time.Since(st.ModTime()) > 24*time.Hour {
+				os.Remove(r.state("cmd", e.Name()))
 			}
 		}
 	}
@@ -144,23 +149,58 @@ func (w *watcher) handle(req string) (stop bool) {
 			}
 		}
 		w.flush(false)
-		w.evidence(q.Path, func(key string) Label { return seen[key] })
+		w.evidence(q.Path, time.Now().Add(-evidenceWindow), fromEditor(seen))
 	case "agent":
 		w.flush(false)
-		w.evidence(q.Path, func(string) Label { return Agent })
-		// An agent's edit must not eat into the time a person has been typing.
-		if len(w.lastBatch) == 1 && w.lastBatch[0] == q.Path {
-			w.activity = w.prevActivity
-		}
+		since := time.Now().Add(-evidenceWindow)
+		w.evidence(q.Path, since, fromAgent)
+		w.forgetEdits(since)
+	case "command":
+		w.flush(false)
+		since := time.UnixMilli(q.Since)
+		w.changedSince(since, func(path string) { w.evidence(path, since, fromCommand) })
+		w.forgetEdits(since)
 	}
 	return false
 }
 
-func (w *watcher) evidence(path string, label func(key string) Label) {
-	if lines, ok := w.repo.load(path); ok {
-		relabel(lines, time.Now(), label)
+func (w *watcher) evidence(path string, since time.Time, f func(*Line) bool) {
+	if lines, ok := w.repo.load(path); ok && relabel(lines, since, f) {
 		w.check(w.repo.save(path, lines))
 	}
+}
+
+// changedSince visits the files whose lines were labelled since a time.
+func (w *watcher) changedSince(since time.Time, visit func(path string)) {
+	entries, err := os.ReadDir(w.repo.state("files"))
+	w.check(err)
+	for _, e := range entries {
+		var s fileState
+		info, err := e.Info()
+		if err != nil || info.ModTime().Before(since) {
+			continue
+		}
+		data, err := os.ReadFile(w.repo.state("files", e.Name()))
+		if err == nil && json.Unmarshal(data, &s) == nil {
+			visit(s.Path)
+		}
+	}
+}
+
+// forgetEdits drops an agent's edits from the clock, so that they do not eat
+// into the time a person has been typing.
+func (w *watcher) forgetEdits(since time.Time) {
+	for len(w.edits) > 0 && !w.edits[len(w.edits)-1].Before(since) {
+		w.edits = w.edits[:len(w.edits)-1]
+	}
+}
+
+// activity is when somebody last edited something, or when watching began.
+func (w *watcher) activity() time.Time {
+	if len(w.edits) == 0 {
+		return w.started
+	}
+	return w.edits[len(w.edits)-1]
 }
 
 func (w *watcher) check(err error) {
@@ -353,21 +393,21 @@ func (w *watcher) flush(fromGit bool) {
 		return
 	}
 
-	elapsed := w.first.Sub(w.activity)
-	sure := w.activity != w.started || elapsed > warmUp
+	elapsed := w.first.Sub(w.activity())
+	sure := len(w.edits) > 0 || elapsed > warmUp
 	results := apply(changes, w.mem, time.Now(), elapsed, sure)
-	w.lastBatch = nil
 	for i, ch := range changes {
-		w.lastBatch = append(w.lastBatch, ch.Path)
 		if gone[i] {
 			os.Remove(w.repo.statePath(ch.Path))
 		} else {
 			w.check(w.repo.save(ch.Path, results[i]))
 		}
 	}
-	w.prevActivity = w.activity
 	if edited {
-		w.activity = w.last
+		if len(w.edits) > 1000 {
+			w.edits = w.edits[500:]
+		}
+		w.edits = append(w.edits, w.last)
 	}
 }
 

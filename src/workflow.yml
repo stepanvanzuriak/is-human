@@ -21,7 +21,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+#if comment
       pull-requests: write
+#end
     steps:
       - uses: actions/checkout@v7
         with:
@@ -39,6 +41,7 @@ jobs:
         run: |
           "$(go env GOPATH)/bin/is-human" ci pr "$BASE" "$HEAD" "$HEAD_REPO" > "$RUNNER_TEMP/report.md"
           cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+#if comment
       - name: Comment on the pull request
         # GitHub does not let workflows comment on pull requests from forks.
         if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
@@ -53,6 +56,16 @@ jobs:
           else
             gh api --silent "$comments" -F body=@"$RUNNER_TEMP/report.md"
           fi
+#end
+#if policy
+      - name: Require data for every commit
+        env:
+          BASE: origin/${{ github.base_ref }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          "$(go env GOPATH)/bin/is-human" ci check "$BASE" "$HEAD" "$HEAD_REPO"
+#end
 #end
 #if publish
   publish:

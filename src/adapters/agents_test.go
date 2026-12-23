@@ -6,16 +6,14 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/tidwall/gjson"
+	"time"
 )
 
 func setup(t *testing.T) (jsonHookAgent, string) {
-	home := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	t.Setenv("CODEX_HOME", "")
-	a := claudeCode(home)
-	os.MkdirAll(a.dir, 0o755)
+	a := claudeCode(t.TempDir(), t.TempDir())
+	os.MkdirAll(filepath.Dir(a.info.File), 0o755)
 	return a, a.info.File
 }
 
@@ -28,22 +26,17 @@ func TestSettingsSurviveConnectAndDisconnect(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			a, file := setup(t)
 			os.WriteFile(file, []byte(before), 0o640)
-			for _, bin := range []string{"/old/is-human", "/it's new/is-human", "/it's new/is-human"} {
-				if err := a.Connect(bin); err != nil {
+			old := a // an earlier version with other hooks must be replaced
+			old.hooks = []hook{{"PostToolUse", "Edit"}}
+			for _, v := range []jsonHookAgent{old, a, a} {
+				if err := v.Connect(""); err != nil {
 					t.Fatal(err)
 				}
 			}
 			data, _ := os.ReadFile(file)
 			t.Logf("%s", data)
-			n := 0
-			a.commands(data, func(_, _, _ int, c string) {
-				n++
-				if c != `'/it'\''s new/is-human' agent-hook claude-code` {
-					t.Errorf("command %s", c)
-				}
-			})
-			if n != 1 || !gjson.ValidBytes(data) {
-				t.Errorf("%d hooks in %s", n, data)
+			if !a.upToDate(data) || strings.Contains(string(data), "/home/") {
+				t.Errorf("wrong hooks in %s", data)
 			}
 			if st, _ := os.Stat(file); st.Mode().Perm() != 0o640 {
 				t.Error("file mode changed")
@@ -60,25 +53,36 @@ func TestSettingsSurviveConnectAndDisconnect(t *testing.T) {
 }
 
 func TestNewFileIsRemovedAgain(t *testing.T) {
+	for _, a := range []jsonHookAgent{claudeCode(t.TempDir(), t.TempDir()), codex(t.TempDir(), t.TempDir())} {
+		if err := a.Connect(""); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := os.ReadFile(a.info.File)
+		t.Logf("%s", data)
+		if !a.Connected() {
+			t.Error("not connected")
+		}
+		if err := a.Disconnect(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Dir(a.info.File)); !os.IsNotExist(err) {
+			t.Error("file or folder left behind")
+		}
+	}
+}
+
+func TestSetupByAnEarlierVersionIsRecognised(t *testing.T) {
 	a, file := setup(t)
-	if err := a.Connect("/b/is-human"); err != nil {
-		t.Fatal(err)
-	}
+	os.WriteFile(file, []byte(`{"hooks":{"PostToolUse":[{"matcher":"Edit|Write|NotebookEdit","hooks":[{"type":"command","command":"'/h/.local/share/is-human/bin/is-human' agent-hook claude-code"}]}]}}`), 0o600)
 	if !a.Connected() {
-		t.Error("not connected")
-	}
-	if err := a.Disconnect(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(file); !os.IsNotExist(err) {
-		t.Error("file left behind")
+		t.Error("not recognised")
 	}
 }
 
 func TestInvalidSettingsAreLeftAlone(t *testing.T) {
 	a, file := setup(t)
 	os.WriteFile(file, []byte("{ // comment\n}"), 0o600)
-	if a.Connect("/b/is-human") == nil {
+	if a.Connect("") == nil {
 		t.Error("expected an error")
 	}
 	if data, _ := os.ReadFile(file); string(data) != "{ // comment\n}" {
@@ -91,7 +95,7 @@ func TestSymlinkedSettingsStaySymlinked(t *testing.T) {
 	real := filepath.Join(t.TempDir(), "dotfiles.json")
 	os.WriteFile(real, []byte("{}"), 0o600)
 	os.Symlink(real, file)
-	if err := a.Connect("/b/is-human"); err != nil {
+	if err := a.Connect(""); err != nil {
 		t.Fatal(err)
 	}
 	if st, _ := os.Lstat(file); st.Mode()&os.ModeSymlink == 0 {
@@ -102,19 +106,28 @@ func TestSymlinkedSettingsStaySymlinked(t *testing.T) {
 	}
 }
 
-func TestEditedFiles(t *testing.T) {
+func TestReports(t *testing.T) {
 	for _, c := range []struct {
-		agent   Agent
+		agent   string
 		payload string
-		want    []string
+		want    Report
 	}{
-		{claudeCode("/h"), `{"cwd":"/r","tool_input":{"file_path":"/r/a.go"}}`, []string{"/r/a.go"}},
-		{codex("/h"), `{"cwd":"/r","tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\n*** Add File: new.go\n+x\n*** Update File: old.go\n*** Move to: dir/moved.go\n@@\n-a\n+b\n*** Delete File: gone.go\n*** End Patch"}}`,
-			[]string{"/r/new.go", "/r/old.go", "/r/dir/moved.go"}},
+		{"claude-code", `{"hook_event_name":"PostToolUse","cwd":"/r","tool_name":"Edit","tool_input":{"file_path":"/r/a.go"},"duration_ms":3}`,
+			Report{Dir: "/r", Files: []string{"/r/a.go"}}},
+		{"claude-code", `{"hook_event_name":"PostToolUseFailure","cwd":"/r","tool_name":"Bash","tool_use_id":"x","tool_input":{"command":"make"},"duration_ms":4187}`,
+			Report{Dir: "/r", ID: "x", Command: CommandEnded, Took: 4187 * time.Millisecond}},
+		{"codex", `{"hook_event_name":"PreToolUse","cwd":"/r","tool_name":"Bash","tool_use_id":"y","tool_input":{"command":"make"}}`,
+			Report{Dir: "/r", ID: "y", Command: CommandStarts}},
+		{"codex", `{"hook_event_name":"PostToolUse","cwd":"/r","tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\n*** Add File: new.go\n+x\n*** Update File: old.go\n*** Move to: dir/moved.go\n@@\n-a\n+b\n*** Delete File: gone.go\n*** End Patch"}}`,
+			Report{Dir: "/r", Files: []string{"/r/new.go", "/r/old.go", "/r/dir/moved.go"}}},
 	} {
-		got, err := c.agent.EditedFiles([]byte(c.payload))
+		a, ok := FindAgent(c.agent)
+		if !ok {
+			t.Fatal(c.agent)
+		}
+		got, err := a.Report([]byte(c.payload))
 		if err != nil || !reflect.DeepEqual(got, c.want) {
-			t.Errorf("got %v %v, want %v", got, err, c.want)
+			t.Errorf("got %+v %v, want %+v", got, err, c.want)
 		}
 	}
 }

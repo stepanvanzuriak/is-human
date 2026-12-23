@@ -2,6 +2,8 @@
 package ishuman
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -9,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/stepanvanzuriak/is-human/src/adapters"
 )
@@ -17,17 +20,19 @@ const usage = `is-human estimates how much of your code was typed by a person.
 
   is-human init [--yes | --local]     track this repository and connect your tools
   is-human report [--by commit|author|file] [git log arguments]
-  is-human report --setup             show reports on GitHub: PR comment, badge, page
+  is-human report --setup             show reports on GitHub, or require data in PRs
   is-human share [on|off]             include your commits in those reports
-  is-human mark agent [commit]        say that an agent wrote a commit's unknown and
-                                      inserted lines
+  is-human mark agent [--all] [commit]
+                                      say that an agent wrote a commit's unknown and
+                                      inserted lines, or with --all its typed ones too
+  is-human record [commit range]      add commits made before init, as unknown
   is-human status                     show what is tracked and connected
   is-human connect [tool ...]         choose which editors and agents to connect
   is-human uninstall [--local] [--global]
                                       choose what to remove
 
   init --yes      connect every detected tool without asking
-  init --local    change nothing outside this repository
+  init --local    only track; connect nothing
 `
 
 // Run executes one command line, given without the program name.
@@ -53,6 +58,14 @@ func Run(args []string) error {
 		err = cmdReport(rest)
 	case "mark":
 		err = cmdMark(rest)
+	case "record":
+		err = cmdRecord(rest)
+	case "version":
+		if v := released(); v != "" {
+			fmt.Println(v)
+		} else {
+			fmt.Println("development build")
+		}
 	case "share":
 		err = cmdShare(rest)
 	case "ci":
@@ -74,7 +87,7 @@ func cmdReport(args []string) error {
 	rest, err := parse("report", args, func(f *flag.FlagSet) {
 		f.StringVar(&by, "by", "commit", "group by commit, author or file")
 		f.BoolVar(&setup, "setup", false, "choose where to show reports, such as GitHub")
-		f.StringVar(&github, "github", "", "set up GitHub without questions: any of pr,badge,page, or none")
+		f.StringVar(&github, "github", "", "set up GitHub without questions: any of pr,badge,page,policy, or none")
 	})
 	if err != nil {
 		return err
@@ -178,13 +191,12 @@ func locate(file string) (r *Repo, rel string, ok bool) {
 	return r, filepath.ToSlash(rel), true
 }
 
+// hookDelay allows for the time between a command ending and its hook running.
+const hookDelay = 500 * time.Millisecond
+
 func agentHook(id string) error {
-	g, err := openGlobal()
-	if err != nil {
-		return err
-	}
-	a, _ := g.adapter(id)
-	agent, ok := a.(adapters.Agent)
+	now := time.Now()
+	agent, ok := adapters.FindAgent(id)
 	if !ok {
 		return fmt.Errorf("unknown agent %q", id)
 	}
@@ -192,16 +204,45 @@ func agentHook(id string) error {
 	if err != nil {
 		return err
 	}
-	files, err := agent.EditedFiles(payload)
+	rep, err := agent.Report(payload)
 	if err != nil {
 		return err
 	}
-	for _, f := range files {
+	for _, f := range rep.Files {
 		if r, rel, ok := locate(f); ok {
 			r.ask(Request{Kind: "agent", Path: rel})
 		}
 	}
-	return nil
+	if rep.Command == adapters.NoCommand {
+		return nil
+	}
+
+	r, err := findRepo(rep.Dir)
+	if err != nil || !r.installed() {
+		// The agent may be working elsewhere while the command changes this project.
+		if r, err = findRepo("."); err != nil || !r.installed() {
+			return nil
+		}
+	}
+	sum := sha256.Sum256([]byte(rep.ID))
+	started := r.state("cmd", hex.EncodeToString(sum[:16]))
+	if rep.Command == adapters.CommandStarts {
+		if err := r.ensure(); err != nil {
+			return err
+		}
+		return os.WriteFile(started, nil, 0o600)
+	}
+	var since time.Time
+	if rep.Took > 0 {
+		since = now.Add(-rep.Took - hookDelay)
+	} else if st, err := os.Stat(started); err == nil {
+		since = st.ModTime()
+		os.Remove(started)
+	} else {
+		return nil // no way to know which changes are the command's
+	}
+	r.ask(Request{Kind: "command", Since: since.UnixMilli()})
+	return r.creditAgent(since)
 }
 
 // editorPath tells an editor plugin where to leave its requests, and the

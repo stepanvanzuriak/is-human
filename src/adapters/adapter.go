@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 type Info struct {
@@ -19,6 +20,8 @@ type Info struct {
 	File     string // the file or directory it changes
 	Note     string // something the user must still do after connecting
 	Optional bool   // not selected by default
+	Pinned   bool   // changed only when the user asks, not on upgrades
+	Project  bool   // configured in the project, not in the home folder
 }
 
 type Adapter interface {
@@ -26,9 +29,10 @@ type Adapter interface {
 	// Detect reports whether the tool seems to be installed.
 	Detect() bool
 	Connected() bool
-	// Connect sets the tool up to call the is-human program at bin. It must
-	// keep everything else in the user's configuration, and change nothing if
-	// the tool is already connected to bin.
+	// Connect sets the tool up to call is-human. It must keep everything else
+	// in the configuration, and change nothing if it is already up to date.
+	// bin is the program to call; project adapters must instead find the copy
+	// in .git, because their files are shared with other people.
 	Connect(bin string) error
 	// Disconnect removes only what Connect added.
 	Disconnect() error
@@ -37,12 +41,50 @@ type Adapter interface {
 // Agent is an adapter whose tool runs "is-human agent-hook <ID>" after edits.
 type Agent interface {
 	Adapter
-	// EditedFiles returns absolute paths from the hook's JSON input.
-	EditedFiles(payload []byte) ([]string, error)
+	// Report explains the hook's JSON input.
+	Report(payload []byte) (Report, error)
 }
 
-func All(home string) []Adapter {
-	return []Adapter{claudeCode(home), codex(home), vim{home}}
+// Report is what an agent did, according to one hook call.
+type Report struct {
+	Files []string // absolute paths it edited directly
+	// For a shell command, which may have changed any file:
+	Command CommandPhase
+	ID      string        // the same when it starts and ends
+	Dir     string        // where the agent is working
+	Took    time.Duration // running time, if the agent knows it
+}
+
+type CommandPhase int
+
+const (
+	NoCommand CommandPhase = iota
+	CommandStarts
+	CommandEnded
+)
+
+// Project returns the tools set up inside the project at root.
+func Project(home, root string) []Adapter {
+	return []Adapter{claudeCode(home, root), codex(home, root)}
+}
+
+// User returns the tools that can only be set up in the home folder.
+func User(home string) []Adapter { return []Adapter{vim{home}} }
+
+// Legacy returns agent setups in the home folder, where earlier versions put
+// them. They are only ever disconnected.
+func Legacy(home string) []Adapter {
+	return []Adapter{claudeCode(home, ""), codex(home, "")}
+}
+
+// FindAgent returns the agent with an ID, to read its reports.
+func FindAgent(id string) (Agent, bool) {
+	for _, a := range Legacy("") {
+		if agent, ok := a.(Agent); ok && a.Info().ID == id {
+			return agent, true
+		}
+	}
+	return nil, false
 }
 
 func onPath(name string) bool {

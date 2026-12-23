@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 )
 
 const notesRef = "refs/notes/is-human"
@@ -73,7 +75,7 @@ func (n Note) total() (c Counts) {
 }
 
 func generated(p string) bool {
-	if p == workflowPath { // written by report --setup
+	if p == workflowPath || p == scriptPath { // written by is-human
 		return true
 	}
 	switch b := path.Base(p); b {
@@ -156,9 +158,9 @@ func (r *Repo) readNote(commit string) (n Note, ok bool) {
 	return n, err == nil && json.Unmarshal(out, &n) == nil
 }
 
-// markAgent records that an agent wrote a commit's unknown and inserted lines.
-// Typed and moved lines stay: an agent did not write those.
-func (r *Repo) markAgent(commit string) (Counts, error) {
+// markAgent records that an agent wrote a commit's unknown and inserted lines,
+// and with all its typed lines too. Moved lines stay: nobody wrote those anew.
+func (r *Repo) markAgent(commit string, all bool) (Counts, error) {
 	n, ok := r.readNote(commit)
 	if !ok {
 		var err error
@@ -169,14 +171,52 @@ func (r *Repo) markAgent(commit string) (Counts, error) {
 	for p, c := range n.Files {
 		c.Agent += c.Unknown + c.Inserted
 		c.Unknown, c.Inserted = 0, 0
+		if all {
+			c.Agent += c.Typed
+			c.Typed = 0
+		}
 		n.Files[p] = c
 	}
 	return n.total(), r.writeNote(commit, n)
 }
 
+// creditAgent corrects commits made by a command that also wrote the code. When
+// they were recorded, the agent had not yet reported the command.
+func (r *Repo) creditAgent(since time.Time) error {
+	commits, err := r.commits("-n", "50", fmt.Sprintf("--since=@%d", since.Unix()), "HEAD")
+	if err != nil {
+		return nil // no commits yet
+	}
+	for _, c := range commits {
+		old, ok := r.readNote(c)
+		if !ok {
+			continue
+		}
+		now, err := r.attribute(c)
+		if err != nil {
+			return err
+		}
+		changed := false
+		for p, was := range old.Files {
+			if is := now.Files[p]; is.Agent > was.Agent && is.total() == was.total() {
+				old.Files[p] = is
+				changed = true
+			}
+		}
+		if changed {
+			if err := r.writeNote(c, old); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func cmdMark(args []string) error {
+	all := slices.Contains(args, "--all")
+	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "--all" })
 	if len(args) < 1 || len(args) > 2 || args[0] != "agent" {
-		return errors.New("usage: is-human mark agent [commit]")
+		return errors.New("usage: is-human mark agent [--all] [commit]")
 	}
 	rev := "HEAD"
 	if len(args) == 2 {
@@ -191,7 +231,7 @@ func cmdMark(args []string) error {
 		return err
 	}
 	commit := strings.TrimSpace(string(out))
-	c, err := r.markAgent(commit)
+	c, err := r.markAgent(commit, all)
 	if err != nil {
 		return err
 	}

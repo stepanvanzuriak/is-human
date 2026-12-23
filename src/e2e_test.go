@@ -40,7 +40,7 @@ func (s *sandbox) env() []string {
 	var env []string
 	for _, kv := range os.Environ() {
 		switch name, _, _ := strings.Cut(kv, "="); name {
-		case "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "VIMINIT", "TERM":
+		case "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "VIMINIT", "TERM", "CI":
 		default:
 			env = append(env, kv)
 		}

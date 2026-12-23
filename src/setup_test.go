@@ -1,6 +1,7 @@
 package ishuman
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"github.com/tidwall/gjson"
 )
 
 // terminal runs a program in a pseudo-terminal, as a person would.
@@ -86,6 +88,11 @@ func (s *sandbox) exists(path string) bool {
 	return err == nil
 }
 
+func (s *sandbox) hasFile(path string) bool {
+	_, err := os.Lstat(filepath.Join(s.dir, path))
+	return err == nil
+}
+
 func withTools(s *sandbox) {
 	for _, d := range []string{".claude", ".codex"} {
 		if err := os.Mkdir(filepath.Join(s.home, d), 0o755); err != nil {
@@ -101,20 +108,25 @@ func needVim(t *testing.T) {
 	}
 }
 
+const (
+	claudeFile = ".claude/settings.json"
+	codexFile  = ".codex/hooks.json"
+)
+
 func TestChecklistConnectsAndRemovesEverything(t *testing.T) {
 	t.Parallel()
 	needVim(t)
 	s := newSandbox(t, withTools)
-	claude, codex, vim := ".claude/settings.json", ".codex/hooks.json", ".vim/pack/is-human/start/is-human/plugin/is_human.vim"
-	if s.exists(claude) || s.exists(".local") {
-		t.Fatal("init --local touched the home folder")
+	vim := ".vim/pack/is-human/start/is-human/plugin/is_human.vim"
+	if s.hasFile(claudeFile) || s.exists(".local") {
+		t.Fatal("init --local connected something")
 	}
 
 	c := s.terminal(testBin, "init")
 	c.waitText("New clones")
 	c.keys("\x1b") // back out
 	c.wait()
-	if s.exists(claude) || s.exists(vim) {
+	if s.hasFile(claudeFile) || s.exists(vim) {
 		t.Fatal("cancelling still connected something")
 	}
 
@@ -122,8 +134,11 @@ func TestChecklistConnectsAndRemovesEverything(t *testing.T) {
 	c.waitText("New clones")
 	c.keys("j \r") // skip Codex, accept the rest
 	c.wait()
-	if !s.exists(claude) || s.exists(codex) || !s.exists(vim) {
+	if !s.hasFile(claudeFile) || s.hasFile(codexFile) || !s.exists(vim) {
 		t.Fatalf("wrong tools connected: %q", c.screen())
+	}
+	if s.exists(claudeFile) {
+		t.Error("the agent was set up in the home folder")
 	}
 
 	c = s.terminal(testBin, "init") // everything was decided: no questions
@@ -134,34 +149,114 @@ func TestChecklistConnectsAndRemovesEverything(t *testing.T) {
 
 	c = s.terminal(testBin, "uninstall")
 	c.waitText("This repository")
-	c.keys("j j \r") // the repository is selected already; add both tools
+	c.keys("jj \r") // the repository and its agent are selected already; add Vim
 	c.wait()
-	for _, p := range []string{claude, codex, ".vim", ".local/share/is-human"} {
+	for _, p := range []string{".vim", ".local/share/is-human"} {
 		if s.exists(p) {
 			t.Errorf("%s left behind: %q", p, c.screen())
 		}
 	}
-	if s.r.installed() || s.r.running() {
-		t.Error("repository still tracked")
+	if s.hasFile(".claude") || s.r.installed() || s.r.running() {
+		t.Error("repository still set up")
 	}
 }
 
-func TestYesConnectsDetectedTools(t *testing.T) {
+func TestYesMovesOldAgentSetupIntoTheProject(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t, withTools)
+	old := `{"theme":"dark","hooks":{"PostToolUse":[{"matcher":"Edit","hooks":[{"type":"command","command":"'/x/is-human' agent-hook claude-code"}]}]}}`
+	if err := os.WriteFile(filepath.Join(s.home, claudeFile), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	s.run(testBin, "init", "--yes")
-	if !s.exists(".claude/settings.json") || !s.exists(".codex/hooks.json") {
+	if !s.hasFile(claudeFile) || !s.hasFile(codexFile) {
 		t.Error("tools not connected")
+	}
+	if data, _ := os.ReadFile(filepath.Join(s.home, claudeFile)); string(data) != "{\"theme\":\"dark\"}\n" {
+		t.Errorf("home settings: %s", data)
 	}
 	if cfg, _ := os.ReadFile(filepath.Join(s.home, ".gitconfig")); strings.Contains(string(cfg), "templateDir") {
 		t.Error("optional tool connected without asking")
 	}
-	s.run(testBin, "uninstall", "--global")
-	if s.exists(".claude/settings.json") || s.exists(".codex/hooks.json") {
-		t.Error("tools still connected")
+	s.run(testBin, "uninstall", "--local")
+	if s.hasFile(claudeFile) || s.hasFile(codexFile) {
+		t.Error("project setup left behind")
 	}
-	if !s.r.installed() {
-		t.Error("--global removed the repository too")
+}
+
+// callHook runs the command from the project's settings, as the agent would.
+func (s *sandbox) callHook(file, event, payload string) {
+	s.t.Helper()
+	data, err := os.ReadFile(filepath.Join(s.dir, file))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	command := gjson.GetBytes(data, "hooks."+event+".0.hooks.0.command").String()
+	cmd := exec.Command("sh", "-c", command)
+	cmd.Dir, cmd.Env = s.dir, s.env()
+	cmd.Stdin = strings.NewReader(payload)
+	if out, err := cmd.CombinedOutput(); err != nil || len(out) > 0 {
+		s.t.Fatalf("hook: %v %s", err, out)
+	}
+}
+
+func TestShellCommandsOfAgentsAreCredited(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t, withTools)
+	s.run(testBin, "connect", "claude-code", "codex")
+	s.run("git", "add", ".")
+	s.run("git", "commit", "-qm", "setup")
+
+	// The person saves something, then the agent edits and commits in one go.
+	time.Sleep(3 * time.Second)
+	s.write("mine.txt", "a line typed by me\n")
+	time.Sleep(1200 * time.Millisecond)
+	start := time.Now()
+	time.Sleep(100 * time.Millisecond)
+	s.write("small.txt", "few words here\n")
+	s.run("git", "add", ".")
+	s.run("git", "commit", "-qm", "both")
+	s.expect("HEAD", Counts{Typed: 2}) // speed alone is fooled
+	s.callHook(claudeFile, "PostToolUse", fmt.Sprintf(
+		`{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"1","cwd":%q,"duration_ms":%d}`, s.dir, time.Since(start).Milliseconds()))
+	s.expect("HEAD", Counts{Typed: 1, Agent: 1})
+
+	// Codex reports the start and the end instead of a duration.
+	time.Sleep(2 * time.Second)
+	in := `{"hook_event_name":%q,"tool_name":"Bash","tool_use_id":"2","cwd":%q}`
+	s.callHook(codexFile, "PreToolUse", fmt.Sprintf(in, "PreToolUse", s.dir))
+	time.Sleep(100 * time.Millisecond)
+	s.write("small.txt", "few words here\nand some more\n")
+	s.callHook(codexFile, "PostToolUse", fmt.Sprintf(in, "PostToolUse", s.dir))
+	s.run("git", "commit", "-qam", "codex")
+	s.expect("HEAD", Counts{Agent: 1})
+
+	s.run(testBin, "mark", "agent", "--all", "HEAD~1")
+	s.expect("HEAD~1", Counts{Agent: 2})
+}
+
+func TestProjectHookIsSilentWithoutIsHuman(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t, withTools)
+	s.run(testBin, "connect", "claude-code")
+	s.run(testBin, "uninstall", "--local")
+	s.run(testBin, "init", "--local")
+	s.run(testBin, "connect", "claude-code")
+	if err := os.RemoveAll(filepath.Join(s.dir, ".git", "is-human", "bin")); err != nil {
+		t.Fatal(err)
+	}
+	s.callHook(claudeFile, "PostToolUse", `{"tool_name":"Bash"}`)
+}
+
+func TestEditorEvidenceBeatsACommandWindow(t *testing.T) {
+	now := time.Now()
+	lines := []Line{{Key: "typedinvim", Label: Unknown, At: now.UnixMilli()}, {Key: "bythecommand", Label: Typed, At: now.UnixMilli()},
+		{Key: "earlier", Label: Typed, At: now.Add(-time.Minute).UnixMilli()}}
+	since := now.Add(-time.Second)
+	relabel(lines, since, fromEditor(map[string]Label{"typedinvim": Typed}))
+	relabel(lines, since, fromCommand)
+	if lines[0].Label != Typed || lines[1].Label != Agent || lines[2].Label != Typed {
+		t.Errorf("%+v", lines)
 	}
 }
 

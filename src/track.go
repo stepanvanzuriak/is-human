@@ -27,6 +27,7 @@ type Line struct {
 	Key   string `json:"k"`
 	Label Label  `json:"l,omitempty"`
 	At    int64  `json:"t,omitempty"` // unix ms when the label was given
+	Seen  bool   `json:"s,omitempty"` // an editor saw how it was written
 }
 
 func keysOf(lines []Line) []string {
@@ -180,24 +181,49 @@ func apply(changes []Change, mem Memory, now time.Time, elapsed time.Duration, s
 			l.Label = label
 			// A small tweak does not change who wrote the line.
 			if p.old != nil && p.old.Label != None && p.typed*2 < len(l.Key) {
-				l.Label, l.At = p.old.Label, p.old.At
+				l.Label, l.At, l.Seen = p.old.Label, p.old.At, p.old.Seen
 			}
 		}
 	}
 	return results
 }
 
-// relabel applies direct evidence to lines that appeared within evidenceWindow
-// of now. It overrides what speed suggested, but never an agent's own report.
-func relabel(lines []Line, now time.Time, label func(key string) Label) {
-	since := now.Add(-evidenceWindow).UnixMilli()
+// relabel applies direct evidence to the lines that appeared since a time. The
+// function returns false to leave a line as it is.
+func relabel(lines []Line, since time.Time, evidence func(l *Line) bool) (changed bool) {
 	for i := range lines {
 		l := &lines[i]
-		if l.At < since || l.Label == None || l.Label == Moved || l.Label == Agent {
-			continue
-		}
-		if to := label(l.Key); to != None {
-			l.Label = to
+		if l.At >= since.UnixMilli() && l.Label != None && l.Label != Moved && evidence(l) {
+			changed = true
 		}
 	}
+	return changed
+}
+
+// fromEditor uses what an editor saw, unless an agent reported the line.
+func fromEditor(seen map[string]Label) func(*Line) bool {
+	return func(l *Line) bool {
+		to, ok := seen[l.Key]
+		if !ok || l.Label == Agent {
+			return false
+		}
+		l.Label, l.Seen = to, true
+		return true
+	}
+}
+
+// fromAgent is for a file the agent says it edited.
+func fromAgent(l *Line) bool {
+	l.Label = Agent
+	return true
+}
+
+// fromCommand is for files that changed while an agent's command ran. The
+// person may have been typing meanwhile, so what an editor saw stays.
+func fromCommand(l *Line) bool {
+	if l.Seen {
+		return false
+	}
+	l.Label = Agent
+	return true
 }

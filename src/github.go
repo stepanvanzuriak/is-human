@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime/debug"
 	"slices"
 	"strings"
 
@@ -25,7 +24,10 @@ type publisher interface {
 	apply(r *Repo, parts []string, ask bool) error
 }
 
-type part struct{ id, name, detail, path string }
+type part struct {
+	id, name, detail, path string
+	optional               bool // not selected at first
+}
 
 var publishers = []publisher{github{}}
 
@@ -62,7 +64,7 @@ func setupReport(preset string, given bool) error {
 	what := picker{title: "What should " + p.name() + " show?", verb: "save",
 		hint: "Turns on sharing: git push will also send line totals and file names, never code."}
 	for _, o := range p.parts() {
-		what.items = append(what.items, choice{o.name, o.detail, o.path, len(now) == 0 || slices.Contains(now, o.id)})
+		what.items = append(what.items, choice{o.name, o.detail, o.path, len(now) == 0 && !o.optional || slices.Contains(now, o.id)})
 	}
 	if items, ok, err = pick(what); err != nil {
 		return err
@@ -85,7 +87,7 @@ func applyPreset(r *Repo, p publisher, preset string) error {
 	if preset != "none" {
 		for _, id := range strings.Split(preset, ",") {
 			if !slices.ContainsFunc(p.parts(), func(o part) bool { return o.id == id }) {
-				return fmt.Errorf("unknown part %q (use pr, badge, page or none)", id)
+				return fmt.Errorf("unknown part %q (use pr, badge, page, policy or none)", id)
 			}
 			chosen = append(chosen, id)
 		}
@@ -112,9 +114,10 @@ func (github) detect(r *Repo) string { return githubSlug(r.config("remote.origin
 
 func (github) parts() []part {
 	return []part{
-		{"pr", "Pull request comment", "who wrote what in each PR, updated on every push", workflowPath},
-		{"badge", "README badge", "share of typed lines in the project", "README.md"},
-		{"page", "Report page", "totals by month and file, rendered by GitHub", reportBranch + " branch"},
+		{"pr", "Pull request comment", "who wrote what in each PR, updated on every push", workflowPath, false},
+		{"badge", "README badge", "share of typed lines in the project", "README.md", false},
+		{"page", "Report page", "totals by month and file, rendered by GitHub", reportBranch + " branch", false},
+		{"policy", "Require data", "a check that fails for PR commits without data", "CONTRIBUTING.md, " + scriptPath, true},
 	}
 }
 
@@ -167,6 +170,21 @@ func (g github) apply(r *Repo, parts []string, ask bool) error {
 		changed = append(changed, readme)
 	}
 
+	policy := slices.Contains(parts, "policy")
+	guide, err := r.setGuide(policy)
+	if err != nil {
+		return err
+	}
+	if guide != "" {
+		changed = append(changed, guide)
+	}
+	if script := (setupScript{r.Root}); policy && !script.Connected() {
+		if err := script.Connect(""); err != nil {
+			return err
+		}
+		changed = append(changed, scriptPath)
+	}
+
 	if len(parts) == 0 {
 		if err := os.Remove(path); err == nil {
 			changed = append(changed, workflowPath)
@@ -206,6 +224,9 @@ func (g github) apply(r *Repo, parts []string, ask bool) error {
 			fmt.Println("  " + c)
 		}
 	}
+	if policy {
+		fmt.Println("\nTo block merging until the check passes, make \"pull-request\" a required status check in GitHub's branch rules.")
+	}
 	if badge != "" && readme == "" && !r.hasBadge(badge) {
 		fmt.Printf("\nThere is no README.md. Put this where you want the badge:\n  %s\n", badge)
 	}
@@ -227,35 +248,29 @@ func (r *Repo) defaultBranch() string {
 	return "main"
 }
 
-var releaseVersion = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
-
 func workflow(parts []string, branch string) string {
-	version := "latest"
-	if info, ok := debug.ReadBuildInfo(); ok && releaseVersion.MatchString(info.Main.Version) {
-		version = info.Main.Version
+	version := released()
+	if version == "" {
+		version = "latest"
 	}
-	pr := slices.Contains(parts, "pr")
+	comment, policy := slices.Contains(parts, "pr"), slices.Contains(parts, "policy")
 	var publish []string
 	for _, p := range parts {
-		if p != "pr" {
+		if p == "badge" || p == "page" {
 			publish = append(publish, p)
 		}
 	}
+	want := map[string]bool{"pr": comment || policy, "comment": comment, "policy": policy, "publish": len(publish) > 0}
 	// Sections between "#if x" and "#end" are kept only when x is wanted.
 	var b strings.Builder
-	keep := true
+	var skip []bool
 	for _, line := range strings.SplitAfter(workflowText, "\n") {
-		switch strings.TrimSpace(line) {
-		case "#if pr":
-			keep = pr
-		case "#if publish":
-			keep = len(publish) > 0
-		case "#end":
-			keep = true
-		default:
-			if keep {
-				b.WriteString(line)
-			}
+		if name, ok := strings.CutPrefix(strings.TrimSpace(line), "#if "); ok {
+			skip = append(skip, !want[name])
+		} else if strings.TrimSpace(line) == "#end" {
+			skip = skip[:len(skip)-1]
+		} else if !slices.Contains(skip, true) {
+			b.WriteString(line)
 		}
 	}
 	return strings.NewReplacer("@PARTS@", strings.Join(parts, " "), "@PUBLISH@", strings.Join(publish, " "),

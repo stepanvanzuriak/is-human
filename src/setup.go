@@ -34,7 +34,7 @@ func done(format string, args ...any) { fmt.Printf("✓ "+format+"\n", args...) 
 func cmdInit(args []string) error {
 	var local, yes bool
 	if _, err := parse("init", args, func(f *flag.FlagSet) {
-		f.BoolVar(&local, "local", false, "only this repository; change nothing in your home folder")
+		f.BoolVar(&local, "local", false, "only track this repository; connect nothing")
 		f.BoolVar(&yes, "yes", false, "connect every detected tool without asking")
 	}); err != nil {
 		return err
@@ -72,7 +72,7 @@ func cmdInit(args []string) error {
 	for _, a := range g.adapts {
 		if a.Detect() && !a.Connected() {
 			found = append(found, a)
-			news = news || !slices.Contains(g.Asked, a.Info().ID)
+			news = news || !g.asked(a)
 		}
 	}
 	switch {
@@ -82,7 +82,7 @@ func cmdInit(args []string) error {
 				err = errors.Join(err, g.set(a, true))
 			}
 		}
-		return errors.Join(err, g.save())
+		return err
 	case !news:
 		return nil
 	case !interactive():
@@ -100,12 +100,15 @@ func cmdConnect(ids []string) error {
 	if len(ids) > 0 {
 		for _, id := range ids {
 			a, ok := g.adapter(id)
+			if _, agent := adapters.FindAgent(id); !ok && agent {
+				return fmt.Errorf("%s is set up per project; run this in a repository you track with is-human init", id)
+			}
 			if !ok {
 				return fmt.Errorf("unknown tool %q (available: %s)", id, strings.Join(g.ids(), ", "))
 			}
 			err = errors.Join(err, g.set(a, true))
 		}
-		return errors.Join(err, g.save())
+		return err
 	}
 	if !interactive() {
 		return fmt.Errorf("name the tools to connect: %s", strings.Join(g.ids(), ", "))
@@ -129,11 +132,11 @@ func (g *Global) ids() (ids []string) {
 // choose lets the user pick which tools to connect and applies the result.
 func (g *Global) choose(list []adapters.Adapter) error {
 	p := picker{title: "Connect your tools", verb: "save",
-		hint: "This works for all your repositories. The file on the right is what changes."}
+		hint: "The file on the right is what changes. Paths without ~ are in this project."}
 	for _, a := range list {
 		in := a.Info()
-		on := a.Connected() || !in.Optional && !slices.Contains(g.Asked, in.ID)
-		p.items = append(p.items, choice{in.Name, in.Gain, tilde(in.File), on})
+		on := a.Connected() || g.old(a) != nil || !in.Optional && !g.asked(a)
+		p.items = append(p.items, choice{in.Name, in.Gain, g.where(in), on})
 	}
 	items, ok, err := pick(p)
 	if err != nil {
@@ -144,21 +147,39 @@ func (g *Global) choose(list []adapters.Adapter) error {
 		return nil
 	}
 	for i, a := range list {
-		if items[i].on != a.Connected() {
-			err = errors.Join(err, g.set(a, items[i].on))
-		} else if id := a.Info().ID; !slices.Contains(g.Asked, id) {
-			g.Asked = append(g.Asked, id)
+		if on := items[i].on; on != a.Connected() || !on && g.old(a) != nil {
+			err = errors.Join(err, g.set(a, on))
+		} else {
+			err = errors.Join(err, g.setAsked(a))
 		}
 	}
-	return errors.Join(err, g.save())
+	return err
+}
+
+// where names the file an adapter changes: relative inside the project.
+func (g *Global) where(in adapters.Info) string {
+	if in.Project {
+		if rel, err := filepath.Rel(g.repo.Root, in.File); err == nil {
+			return rel
+		}
+	}
+	return tilde(in.File)
 }
 
 func (g *Global) set(a adapters.Adapter, on bool) error {
 	in := a.Info()
-	if !slices.Contains(g.Asked, in.ID) {
-		g.Asked = append(g.Asked, in.ID)
+	if g.repo != nil || !in.Project {
+		if err := g.setAsked(a); err != nil {
+			return err
+		}
 	}
+	old := g.old(a)
 	if !on {
+		if old != nil {
+			if err := old.Disconnect(); err != nil {
+				return fmt.Errorf("%s: %w", in.Name, err)
+			}
+		}
 		if err := a.Disconnect(); err != nil {
 			return fmt.Errorf("%s: %w", in.Name, err)
 		}
@@ -169,6 +190,20 @@ func (g *Global) set(a adapters.Adapter, on bool) error {
 		return fmt.Errorf("%s: %w", in.Name, err)
 	}
 	done("%s connected", in.Name)
+	if in.Project {
+		fmt.Println("  Commit " + g.where(in) + " to set this up for everyone who uses is-human here")
+	}
+	if in.ID == (setupScript{}).Info().ID {
+		if hint := g.repo.npmHint(); hint != "" {
+			fmt.Println("  " + hint)
+		}
+	}
+	if old != nil {
+		if err := old.Disconnect(); err != nil {
+			return fmt.Errorf("%s: %w", in.Name, err)
+		}
+		fmt.Printf("  This replaces the setup in %s; run init in your other repositories too\n", tilde(old.Info().File))
+	}
 	if in.Note != "" {
 		fmt.Println("  " + in.Note)
 	}
@@ -179,7 +214,7 @@ func cmdUninstall(args []string) error {
 	var local, global bool
 	if _, err := parse("uninstall", args, func(f *flag.FlagSet) {
 		f.BoolVar(&local, "local", false, "remove from this repository without asking")
-		f.BoolVar(&global, "global", false, "disconnect every tool without asking")
+		f.BoolVar(&global, "global", false, "disconnect tools set up in your home folder without asking")
 	}); err != nil {
 		return err
 	}
@@ -212,12 +247,22 @@ func cmdUninstall(args []string) error {
 	} else if local {
 		return errors.New("is-human is not installed in this repository")
 	}
-	for _, a := range g.adapts {
-		if a.Connected() {
-			in := a.Info()
-			targets = append(targets, target{choice{in.Name, "disconnect everywhere", tilde(in.File), global},
-				func() error { return g.set(a, false) }})
+	for _, a := range append(slices.Clone(g.adapts), g.legacy...) {
+		if !a.Connected() {
+			continue
 		}
+		in := a.Info()
+		detail, on := "disconnect everywhere", global
+		if in.Project {
+			detail, on = "disconnect in this project", ask || local
+		}
+		targets = append(targets, target{choice{in.Name, detail, g.where(in), on}, func() error {
+			if err := a.Disconnect(); err != nil {
+				return fmt.Errorf("%s: %w", in.Name, err)
+			}
+			done("%s disconnected (%s)", in.Name, g.where(in))
+			return nil
+		}})
 	}
 	for _, other := range g.otherRepos(root) {
 		repo(other, "Other repository", false)
@@ -280,6 +325,8 @@ func cmdStatus() error {
 		state := "not connected"
 		if a.Connected() {
 			state = "connected"
+		} else if g.old(a) != nil {
+			state = "connected in your home folder; run init to move it into the project"
 		} else if !a.Detect() {
 			state = "not found"
 		}

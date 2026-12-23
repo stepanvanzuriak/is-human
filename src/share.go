@@ -39,6 +39,12 @@ func (r *Repo) setSharing(on bool) error {
 	return err
 }
 
+// resend makes the next push include results of commits pushed before.
+func (r *Repo) resend() error {
+	_, err := r.git("config", "--local", "is-human.resend", "true")
+	return err
+}
+
 func cmdShare(args []string) error {
 	r, err := findRepo(".")
 	if err != nil {
@@ -58,6 +64,11 @@ func cmdShare(args []string) error {
 		}
 		if err := r.setSharing(args[0] == "on"); err != nil {
 			return err
+		}
+		if args[0] == "on" {
+			if err := r.resend(); err != nil {
+				return err
+			}
 		}
 		done("Sharing is %s", args[0])
 		return nil
@@ -100,6 +111,19 @@ func (r *Repo) share(remote, url string, in io.Reader) error {
 			send[c] = blob
 		}
 	}
+	// Also look at commits pushed earlier, if they may have gained data since.
+	resend := r.config("is-human.resend") == "true"
+	if resend {
+		out, err := r.git("rev-list", "--remotes="+remote)
+		if err != nil {
+			return err
+		}
+		for _, c := range strings.Fields(string(out)) {
+			if blob, ok := local[c]; ok && sent[c] != blob {
+				send[c] = blob
+			}
+		}
+	}
 	sc := bufio.NewScanner(in)
 	for sc.Scan() {
 		f := strings.Fields(sc.Text()) // local ref, local sha, remote ref, remote sha
@@ -134,6 +158,9 @@ func (r *Repo) share(remote, url string, in io.Reader) error {
 		return fmt.Errorf("your push continues, but sharing results failed: %w", err)
 	}
 	r.git("config", "--local", "--unset", "is-human.unsent")
+	if resend {
+		r.git("config", "--local", "--unset", "is-human.resend")
+	}
 	return nil
 }
 
@@ -222,7 +249,7 @@ func (r *Repo) askToShare(ask bool) error {
 		return nil
 	}
 	if !ask || !interactive() {
-		fmt.Println("This project publishes is-human reports. To include your commits, run: is-human share on")
+		fmt.Println("This project publishes is-human reports. To include your commits, run: git is-human share on")
 		return nil
 	}
 	items, ok, err := pick(picker{title: "This project publishes is-human reports. Include your commits?",
@@ -234,6 +261,9 @@ func (r *Repo) askToShare(ask bool) error {
 		return err
 	}
 	if err := r.setSharing(items[0].on); err != nil {
+		return err
+	}
+	if err := r.resend(); err != nil {
 		return err
 	}
 	if items[0].on {
