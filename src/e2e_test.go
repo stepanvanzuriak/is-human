@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +18,7 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
-	testBin = filepath.Join(dir, "is-human")
+	testBin = filepath.Join(dir, "is-human"+exeSuffix)
 	// Without version control details, so that tests run on a release tag do not
 	// take this for the released version and look for its downloads.
 	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", testBin, "..").CombinedOutput(); err != nil {
@@ -42,13 +43,14 @@ func (s *sandbox) env() []string {
 	var env []string
 	for _, kv := range os.Environ() {
 		switch name, _, _ := strings.Cut(kv, "="); name {
-		case "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "VIMINIT", "TERM", "CI":
+		case "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "VIMINIT", "TERM", "CI",
+			"HOME", "USERPROFILE", "LOCALAPPDATA":
 		default:
 			env = append(env, kv)
 		}
 	}
 	env = append(env, s.extra...)
-	return append(env, "HOME="+s.home, "TERM=xterm-256color",
+	return append(env, "HOME="+s.home, "USERPROFILE="+s.home, "LOCALAPPDATA="+filepath.Join(s.home, "local"), "TERM=xterm-256color",
 		"GIT_CONFIG_GLOBAL="+filepath.Join(s.home, ".gitconfig"), "GIT_CONFIG_SYSTEM=/dev/null",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com",
 		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com", "GIT_EDITOR=true")
@@ -244,7 +246,10 @@ func TestWatcherRestartsAndGapsAreUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.run("kill", "-9", string(pid))
+	n, _ := strconv.Atoi(string(pid))
+	if p, err := os.FindProcess(n); err != nil || p.Kill() != nil {
+		t.Fatalf("could not end the watcher %q", pid)
+	}
 	waitFor(2*time.Second, func() bool { return !s.r.running() })
 	s.write("a.txt", block("a", 10)+block("gap", 5))
 	s.run("git", "add", ".") // restarts the watcher

@@ -24,6 +24,7 @@ fail() {
   exit 1
 }
 
+exe=
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -36,18 +37,20 @@ else
     arm64 | aarch64) arch=arm64 ;;
     *) fail "there is no build for $(uname -m)" ;;
   esac
-  name=is-human_$(uname -s | tr '[:upper:]' '[:lower:]')_$arch
+  system=$(uname -s | tr '[:upper:]' '[:lower:]')
+  case "$system" in mingw* | msys* | cygwin*) system=windows exe=.exe ;; esac
+  name=is-human_${system}_$arch$exe
   want=$(printf '%s\n' "$checksums" | awk -v name="$name" '$2 == name { print $1 }')
   [ -n "$want" ] || fail "there is no build for $name"
-  curl -fsSL -o "$tmp/is-human" "https://github.com/stepanvanzuriak/is-human/releases/download/$version/$name" ||
+  curl -fsSL -o "$tmp/is-human$exe" "https://github.com/stepanvanzuriak/is-human/releases/download/$version/$name" ||
     fail "the download failed"
   if command -v sha256sum >/dev/null; then
-    got=$(sha256sum "$tmp/is-human")
+    got=$(sha256sum "$tmp/is-human$exe")
   else
-    got=$(shasum -a 256 "$tmp/is-human")
+    got=$(shasum -a 256 "$tmp/is-human$exe")
   fi
   [ "${got%% *}" = "$want" ] || fail "the download does not match its checksum"
-  chmod +x "$tmp/is-human"
+  chmod +x "$tmp/is-human$exe"
 fi
 
-"$tmp/is-human" init "$@"
+"$tmp/is-human$exe" init "$@"

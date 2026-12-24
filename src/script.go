@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	scriptPath = ".is-human/setup"
-	scriptMark = "# Sets up is-human in this clone"
-	releases   = "https://github.com/stepanvanzuriak/is-human/releases/download/"
+	scriptPath       = ".is-human/setup"
+	scriptMark       = "# Sets up is-human in this clone"
+	scriptAttributes = "setup text eol=lf\n"
+	releases         = "https://github.com/stepanvanzuriak/is-human/releases/download/"
 )
 
 //go:embed setup.sh
@@ -47,6 +48,10 @@ func released() string {
 type setupScript struct{ root string }
 
 func (s setupScript) path() string { return filepath.Join(s.root, scriptPath) }
+
+func (s setupScript) attributes() string {
+	return filepath.Join(filepath.Dir(s.path()), ".gitattributes")
+}
 
 func (s setupScript) Info() adapters.Info {
 	return adapters.Info{ID: "setup-script", Name: "Setup script", Gain: "lets others join with one command",
@@ -77,6 +82,10 @@ func (s setupScript) Connect(string) error {
 	if err := os.MkdirAll(filepath.Dir(s.path()), 0o755); err != nil {
 		return err
 	}
+	// Git may otherwise give it Windows line endings, which sh cannot read.
+	if err := fileutil.WriteAtomic(s.attributes(), []byte(scriptAttributes), 0o644); err != nil {
+		return err
+	}
 	return fileutil.WriteAtomic(s.path(), []byte(renderScript(v, sums)), 0o755)
 }
 
@@ -84,7 +93,7 @@ func renderScript(version, checksums string) string {
 	return strings.NewReplacer("@VERSION@", version, "@CHECKSUMS@", checksums).Replace(scriptText)
 }
 
-var checksumLine = regexp.MustCompile(`^[0-9a-f]{64}  is-human_[a-z0-9]+_[a-z0-9]+$`)
+var checksumLine = regexp.MustCompile(`^[0-9a-f]{64}  is-human_[a-z0-9]+_[a-z0-9]+(\.exe)?$`)
 
 func fetchChecksums(v string) (string, error) {
 	client := http.Client{Timeout: 20 * time.Second}
@@ -115,6 +124,9 @@ func (s setupScript) Disconnect() error {
 	}
 	if err := os.Remove(s.path()); err != nil {
 		return err
+	}
+	if data, err := os.ReadFile(s.attributes()); err == nil && string(data) == scriptAttributes {
+		os.Remove(s.attributes())
 	}
 	os.Remove(filepath.Dir(s.path())) // only if that left it empty
 	return nil

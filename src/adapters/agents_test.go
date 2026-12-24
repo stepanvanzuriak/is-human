@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +39,7 @@ func TestSettingsSurviveConnectAndDisconnect(t *testing.T) {
 			if !a.upToDate(data) || strings.Contains(string(data), "/home/") {
 				t.Errorf("wrong hooks in %s", data)
 			}
-			if st, _ := os.Stat(file); st.Mode().Perm() != 0o640 {
+			if st, _ := os.Stat(file); runtime.GOOS != "windows" && st.Mode().Perm() != 0o640 {
 				t.Error("file mode changed")
 			}
 			if err := a.Disconnect(); err != nil {
@@ -94,7 +95,9 @@ func TestSymlinkedSettingsStaySymlinked(t *testing.T) {
 	a, file := setup(t)
 	real := filepath.Join(t.TempDir(), "dotfiles.json")
 	os.WriteFile(real, []byte("{}"), 0o600)
-	os.Symlink(real, file)
+	if err := os.Symlink(real, file); err != nil {
+		t.Skip(err) // Windows may not allow it
+	}
 	if err := a.Connect(""); err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +123,19 @@ func TestReports(t *testing.T) {
 			Report{Dir: "/r", ID: "y", Command: CommandStarts}},
 		{"codex", `{"hook_event_name":"PostToolUse","cwd":"/r","tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\n*** Add File: new.go\n+x\n*** Update File: old.go\n*** Move to: dir/moved.go\n@@\n-a\n+b\n*** Delete File: gone.go\n*** End Patch"}}`,
 			Report{Dir: "/r", Files: []string{"/r/new.go", "/r/old.go", "/r/dir/moved.go"}}},
+		{"claude-code", `{"hook_event_name":"PostToolUse","cwd":"/r","tool_name":"PowerShell","tool_use_id":"z","tool_input":{"command":"ls"},"duration_ms":5}`,
+			Report{Dir: "/r", ID: "z", Command: CommandEnded, Took: 5 * time.Millisecond}},
 	} {
+		if runtime.GOOS == "windows" { // absolute paths have a drive there
+			c.payload = strings.ReplaceAll(c.payload, `"/r`, `"C:/r`)
+			c.want.Dir = "C:/r"
+			for i, f := range c.want.Files {
+				c.want.Files[i] = "C:" + f
+				if c.agent == "codex" {
+					c.want.Files[i] = filepath.FromSlash("C:" + f)
+				}
+			}
+		}
 		a, ok := FindAgent(c.agent)
 		if !ok {
 			t.Fatal(c.agent)

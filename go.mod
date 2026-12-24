@@ -10,6 +10,7 @@ require (
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/tidwall/gjson v1.22.1
 	github.com/tidwall/sjson v1.2.12
+	golang.org/x/sys v0.47.0
 )
 
 require (
@@ -29,5 +30,4 @@ require (
 	github.com/tidwall/pretty v1.3.2 // indirect
 	github.com/xo/terminfo v1.0.0 // indirect
 	golang.org/x/sync v0.22.0 // indirect
-	golang.org/x/sys v0.47.0 // indirect
 )

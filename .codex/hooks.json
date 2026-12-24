@@ -4,7 +4,7 @@
       {
         "matcher": "^Bash$",
         "hooks": [
-          { "type": "command", "command": "cd \"${CLAUDE_PROJECT_DIR:-.}\"; b=\"$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/is-human/bin/is-human\"; [ ! -x \"$b\" ] || \"$b\" agent-hook codex", "timeout": 10 }
+          { "type": "command", "command": "cd \"${CLAUDE_PROJECT_DIR:-.}\"; b=\"$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/is-human/bin/is-human\"; [ ! -x \"$b\" ] || \"$b\" agent-hook codex", "commandWindows": "git -c \"alias.is-human-hook=!git is-human agent-hook codex 2>/dev/null || :\" is-human-hook", "timeout": 10 }
         ]
       }
     ],
@@ -12,7 +12,7 @@
       {
         "matcher": "^(apply_patch|Bash)$",
         "hooks": [
-          { "type": "command", "command": "cd \"${CLAUDE_PROJECT_DIR:-.}\"; b=\"$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/is-human/bin/is-human\"; [ ! -x \"$b\" ] || \"$b\" agent-hook codex", "timeout": 10 }
+          { "type": "command", "command": "cd \"${CLAUDE_PROJECT_DIR:-.}\"; b=\"$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/is-human/bin/is-human\"; [ ! -x \"$b\" ] || \"$b\" agent-hook codex", "commandWindows": "git -c \"alias.is-human-hook=!git is-human agent-hook codex 2>/dev/null || :\" is-human-hook", "timeout": 10 }
         ]
       }
     ]

@@ -8,11 +8,13 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
+	"github.com/stepanvanzuriak/is-human/src/fileutil"
 )
 
 const (
@@ -24,7 +26,7 @@ const (
 
 type watcher struct {
 	repo    *Repo
-	fs      *fsnotify.Watcher
+	fs      source
 	pending map[string]bool
 	first   time.Time // first and last event of the pending batch
 	last    time.Time
@@ -32,6 +34,10 @@ type watcher struct {
 
 	started time.Time
 	edits   []time.Time // when recent batches of edits happened
+
+	// Folders to leave alone, for a source that reports every folder.
+	ignored map[string]bool
+	nested  map[string]bool // other repositories
 }
 
 func runWatcher(r *Repo) error {
@@ -40,13 +46,16 @@ func runWatcher(r *Repo) error {
 		return err
 	}
 	defer lock.Close()
-	fw, err := fsnotify.NewWatcher()
+	if err := leaveRepo(); err != nil {
+		return err
+	}
+	fw, err := newSource(r)
 	if err != nil {
 		return err
 	}
 	defer fw.Close()
 	w := &watcher{repo: r, fs: fw, pending: map[string]bool{}, mem: Memory{},
-		started: time.Now()}
+		started: time.Now(), nested: map[string]bool{}}
 
 	// Requests left by processes that gave up waiting.
 	for _, dir := range []string{"req", "tmp"} {
@@ -127,7 +136,7 @@ func (w *watcher) gitBusy() bool {
 }
 
 func (w *watcher) handle(req string) (stop bool) {
-	defer os.Remove(req) // tells the sender we are done
+	defer fileutil.Retry(func() error { return os.Remove(req) }) // tells the sender we are done
 	var q Request
 	data, err := os.ReadFile(req)
 	if err != nil || json.Unmarshal(data, &q) != nil {
@@ -213,9 +222,20 @@ func (w *watcher) event(ev fsnotify.Event) {
 	if ev.Op == fsnotify.Chmod {
 		return
 	}
-	if ev.Has(fsnotify.Create) {
+	if recursive {
+		rel, err := filepath.Rel(w.repo.Root, ev.Name)
+		if err != nil || w.skipped(filepath.ToSlash(rel)) {
+			return
+		}
+		if filepath.Base(rel) == ".gitignore" {
+			w.check(w.findIgnored())
+		}
+	}
+	if recursive || ev.Has(fsnotify.Create) {
 		if st, err := os.Lstat(ev.Name); err == nil && st.IsDir() {
-			w.check(w.addTree(ev.Name, true))
+			if ev.Has(fsnotify.Create) {
+				w.check(w.addTree(ev.Name, true))
+			}
 			return
 		}
 	}
@@ -234,16 +254,35 @@ func (w *watcher) queue(abs string) {
 	w.pending[filepath.ToSlash(rel)] = true
 }
 
-// addTree watches dir and its non-ignored subdirectories. For directories that
-// appear while running, files already inside are queued as changes.
-func (w *watcher) addTree(dir string, queue bool) error {
+// skipped reports whether a path is in a folder that should be left alone.
+func (w *watcher) skipped(rel string) bool {
+	for p := rel; p != "." && p != "/"; p = path.Dir(p) {
+		if w.ignored[p] || w.nested[p] {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *watcher) findIgnored() error {
 	out, err := w.repo.git("ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory")
 	if err != nil {
 		return err
 	}
-	ignored := map[string]bool{}
+	w.ignored = map[string]bool{}
 	for _, p := range splitZ(out) {
-		ignored[strings.TrimSuffix(p, "/")] = true
+		if dir, ok := strings.CutSuffix(p, "/"); ok {
+			w.ignored[dir] = true
+		}
+	}
+	return nil
+}
+
+// addTree watches dir and its non-ignored subdirectories. For directories that
+// appear while running, files already inside are queued as changes.
+func (w *watcher) addTree(dir string, queue bool) error {
+	if err := w.findIgnored(); err != nil {
+		return err
 	}
 	return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -259,11 +298,12 @@ func (w *watcher) addTree(dir string, queue bool) error {
 			}
 			return nil
 		}
-		if d.Name() == ".git" || ignored[filepath.ToSlash(rel)] {
+		if d.Name() == ".git" || w.ignored[filepath.ToSlash(rel)] {
 			return filepath.SkipDir
 		}
 		if p != w.repo.Root {
 			if _, err := os.Lstat(filepath.Join(p, ".git")); err == nil {
+				w.nested[filepath.ToSlash(rel)] = true
 				return filepath.SkipDir // submodule or nested repository
 			}
 		}
@@ -281,7 +321,7 @@ func (w *watcher) read(path string) (keys []string, exists, ok bool) {
 	if !st.Mode().IsRegular() || st.Size() > maxFileSize {
 		return nil, true, false
 	}
-	data, err := os.ReadFile(abs)
+	data, err := readShared(abs)
 	if err != nil {
 		return nil, !os.IsNotExist(err), os.IsNotExist(err)
 	}
