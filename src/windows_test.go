@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -55,33 +56,22 @@ func TestIgnoredFoldersAreLeftAlone(t *testing.T) {
 	}
 }
 
-func TestExtraWorktree(t *testing.T) {
-	t.Parallel()
-	s := newSandbox(t, nil)
-	dir := filepath.Join(t.TempDir(), "tree")
-	s.run("git", "worktree", "add", "-q", "-b", "side", dir)
-	r, err := findRepo(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !waitFor(5*time.Second, r.ready) {
-		t.Fatal("not watched")
-	}
-	w := &sandbox{t: t, dir: dir, home: s.home, r: r}
-	w.write("bulk.txt", block("w", 30))
-	w.run("git", "add", ".")
-	w.run("git", "commit", "-qm", "in worktree")
-	w.expect("HEAD", Counts{Inserted: 30})
-	r.ask(Request{Kind: "stop"})
-}
-
 func TestCodexCommandInBothShells(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t, withTools)
 	command := codexOnWindows(s)
 	time.Sleep(3 * time.Second)
+	// Codex adds the last lines. The echo shows whether input gets through.
+	const end = "\nif ($?) { exit 0 }\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\nexit 1"
+	echo := exec.Command("powershell", "-NoProfile", "-Command", `git -c "alias.echo-input=!cat" echo-input`+end)
+	echo.Dir, echo.Env, echo.Stdin = s.dir, s.env(), strings.NewReader("hello")
+	start := time.Now()
+	out, err := echo.CombinedOutput()
+	t.Logf("PowerShell passed on %q (%v) in %v", out, err, time.Since(start))
 	s.write("one.txt", "short agent line here\n")
-	s.hookCommand(patchReport(s, "one.txt"), "powershell", "-NoProfile", "-Command", command)
+	start = time.Now()
+	s.hookCommand(patchReport(s, "one.txt"), "powershell", "-NoProfile", "-Command", command+end)
+	t.Logf("the hook took %v", time.Since(start))
 	time.Sleep(3 * time.Second)
 	s.write("two.txt", "another agent line here\n")
 	cmd := exec.Command("cmd")

@@ -118,6 +118,8 @@ func newSandbox(t *testing.T, before func(*sandbox)) *sandbox {
 		if s.r.installed() {
 			s.run(testBin, "uninstall", "--local")
 		}
+		s.r.ask(Request{Kind: "stop"})
+		waitFor(5*time.Second, func() bool { return !s.r.running() })
 	})
 	// A tiny edit ends the warm-up, during which speed is not trusted.
 	s.write("warm.txt", "x\n")
@@ -304,4 +306,27 @@ func TestMarkAgentKeepsTypedAndSurvivesAmend(t *testing.T) {
 	s.expect("HEAD", Counts{Typed: 1, Agent: 6, Inserted: 4})
 	s.run(testBin, "mark", "agent", "HEAD")
 	s.expect("HEAD", Counts{Typed: 1, Agent: 10})
+}
+
+func TestExtraWorktree(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t, nil)
+	dir := filepath.Join(t.TempDir(), "tree")
+	s.run("git", "worktree", "add", "-q", "-b", "side", dir)
+	r, err := findRepo(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !waitFor(5*time.Second, r.ready) {
+		t.Fatal("not watched")
+	}
+	w := &sandbox{t: t, dir: dir, home: s.home, r: r}
+	w.write("warm.txt", "x\nworktree\n") // ends the warm-up
+	time.Sleep(600 * time.Millisecond)
+	w.run("git", "commit", "-qam", "warm")
+	w.write("bulk.txt", block("w", 30))
+	w.run("git", "add", ".")
+	w.run("git", "commit", "-qm", "in worktree")
+	w.expect("HEAD", Counts{Inserted: 30})
+	r.ask(Request{Kind: "stop"})
 }

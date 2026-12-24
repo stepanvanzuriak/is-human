@@ -32,7 +32,7 @@ func TestChecksumFormatIsStrict(t *testing.T) {
 
 // release makes a download that the setup script accepts, and a curl that
 // serves it instead of GitHub.
-func release(t *testing.T, s *sandbox) (sums, log string) {
+func release(t *testing.T, s *sandbox) (sums, log, curlDir string) {
 	dir := t.TempDir()
 	build := filepath.Join(dir, "build"+exeSuffix)
 	cmd := exec.Command("go", "build", "-ldflags", "-X github.com/stepanvanzuriak/is-human/src.version=v9.9.9", "-o", build, "..")
@@ -49,8 +49,7 @@ func release(t *testing.T, s *sandbox) (sums, log string) {
 	if err := os.WriteFile(filepath.Join(dir, "curl"), []byte(curl), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	s.extra = append(s.extra, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return fmt.Sprintf("%x  %s", sha256.Sum256(data), name), log
+	return fmt.Sprintf("%x  %s", sha256.Sum256(data), name), log, dir
 }
 
 func (s *sandbox) writeScript(version, sums string) {
@@ -64,10 +63,13 @@ func TestSetupScriptInstallsOnce(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t, nil)
 	s.run(testBin, "uninstall", "--local")
-	sums, log := release(t, s)
+	sums, log, curlDir := release(t, s)
+	// The PATH is changed by sh, as Git's sh for Windows puts its own curl first.
+	s.extra = append(s.extra, "CURL_DIR="+filepath.ToSlash(curlDir))
+	script := []string{"-c", `PATH="$(cd "$CURL_DIR" && pwd):$PATH"; export PATH; exec sh "$@"`, "sh", scriptPath}
 
 	s.writeScript("v9.9.9", strings.Replace(sums, sums[:4], "0000", 1))
-	cmd := exec.Command("sh", scriptPath)
+	cmd := exec.Command("sh", script...)
 	cmd.Dir, cmd.Env = s.dir, s.env()
 	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "does not match its checksum") || s.r.installed() {
 		t.Fatalf("a changed download was accepted: %s", out)
@@ -75,14 +77,14 @@ func TestSetupScriptInstallsOnce(t *testing.T) {
 
 	s.writeScript("v9.9.9", sums)
 	s.extra = append(s.extra, "CI=true")
-	s.run("sh", scriptPath, "--local")
+	s.run("sh", append(script, "--local")...)
 	if s.r.installed() {
 		t.Error("installed in CI")
 	}
 	s.extra = s.extra[:len(s.extra)-1]
 
-	s.run("sh", scriptPath, "--local")
-	s.run("sh", scriptPath, "--local")
+	s.run("sh", append(script, "--local")...)
+	s.run("sh", append(script, "--local")...)
 	urls, _ := os.ReadFile(log)
 	if want := releases + "v9.9.9/is-human_" + runtime.GOOS + "_" + runtime.GOARCH + exeSuffix; strings.Count(string(urls), want+"\n") != 2 {
 		t.Errorf("downloads:\n%s", urls) // the refused one, and one more
@@ -106,7 +108,8 @@ func TestPolicyFromFailingCheckToPassing(t *testing.T) {
 			t.Errorf("no %s", f)
 		}
 	}
-	sums, _ := release(t, dev)
+	sums, _, curlDir := release(t, dev)
+	dev.extra = append(dev.extra, "PATH="+curlDir+":"+os.Getenv("PATH"))
 	dev.writeScript("v9.9.9", sums)
 	dev.run("git", "add", ".")
 	dev.run("git", "commit", "-qm", "policy")
