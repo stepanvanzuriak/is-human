@@ -18,7 +18,9 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	testBin = filepath.Join(dir, "is-human")
-	if out, err := exec.Command("go", "build", "-o", testBin, "..").CombinedOutput(); err != nil {
+	// Without version control details, so that tests run on a release tag do not
+	// take this for the released version and look for its downloads.
+	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", testBin, "..").CombinedOutput(); err != nil {
 		panic(string(out))
 	}
 	code := m.Run()
