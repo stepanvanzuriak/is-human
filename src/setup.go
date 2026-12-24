@@ -22,8 +22,8 @@ func parse(name string, args []string, define func(*flag.FlagSet)) ([]string, er
 // tilde shortens a path in the home directory for display.
 func tilde(path string) string {
 	if home, err := os.UserHomeDir(); err == nil {
-		if rel, ok := strings.CutPrefix(path, home+string(filepath.Separator)); ok {
-			return "~/" + rel
+		if rel, ok := strings.CutPrefix(filepath.FromSlash(path), home+string(filepath.Separator)); ok {
+			return "~/" + filepath.ToSlash(rel)
 		}
 	}
 	return path
@@ -53,7 +53,7 @@ func cmdInit(args []string) error {
 	if err := r.askToShare(!local && !yes); err != nil {
 		return err
 	}
-	if local {
+	if local && !sharedProgram {
 		return nil
 	}
 	g, err := openGlobal()
@@ -62,6 +62,9 @@ func cmdInit(args []string) error {
 	}
 	if err := g.remember(r.Root); err != nil {
 		return err
+	}
+	if local {
+		return nil
 	}
 	if err := g.refresh(); err != nil {
 		return err
@@ -160,7 +163,7 @@ func (g *Global) choose(list []adapters.Adapter) error {
 func (g *Global) where(in adapters.Info) string {
 	if in.Project {
 		if rel, err := filepath.Rel(g.repo.Root, in.File); err == nil {
-			return rel
+			return filepath.ToSlash(rel)
 		}
 	}
 	return tilde(in.File)

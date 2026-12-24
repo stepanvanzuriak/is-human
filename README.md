@@ -67,6 +67,9 @@ speed limits are at the top of `src/track.go`.
 | `~/.local/share/is-human` | a copy of the program for your tools to call, and a list of tracked repositories |
 | Tools you connect | see below |
 
+On Windows, the program and the watcher's log are in `%LocalAppData%\is-human`
+instead, so that you can rename or delete a repository while it is watched.
+
 ## Using it across a project
 
 Git never runs anything from a fresh clone, so each person has to set up
@@ -77,7 +80,7 @@ is-human once. Two things make that easy:
 This adds `.is-human/setup`. Commit it, and others join by running
 `./.is-human/setup` after cloning. It downloads a fixed version, checks it, and
 runs `init`. In a Node project, `"prepare": "./.is-human/setup --local"` in
-`package.json` runs it on `npm install`. After that, `git is-human` works in the
+`package.json` runs it on `npm install`. On Windows, run it in Git Bash. After that, `git is-human` works in the
 clone even if the program is not on the `PATH`.
 
     is-human report --setup       # choose "Require data"
@@ -119,7 +122,7 @@ decides for their own clone, with `is-human share on`; `init` asks them.
 |---|---|---|
 | Claude Code | hooks in the project's `.claude/settings.json` | |
 | Codex | hooks in the project's `.codex/hooks.json` | everyone runs `/hooks` in Codex once to approve them |
-| Vim 9 | a plugin in `~/.vim/pack/is-human` | restart open Vims |
+| Vim 9 | a plugin in `~/.vim/pack/is-human`, and `~/vimfiles` on Windows | restart open Vims |
 | New clones | Git's `init.templateDir` | optional; tracks your future clones without `init` |
 | Setup script | `.is-human/setup` in the project | optional; see above |
 
@@ -157,7 +160,9 @@ there on each save; `src/adapters/vim/is_human.vim` is a complete example.
 - Without a connected editor, save often or use auto-save: one big save after a long pause is
   `unknown`.
 - Repositories that set `core.hooksPath` (such as Husky's) are not supported.
-- Linux is tested on every change, macOS once a week. Windows is not supported.
+- Linux and Windows are tested on every change, macOS once a week. On Windows,
+  the setup screens and the Vim plugin are not covered by tests. Git for Windows
+  is required.
 
 ## Development
 

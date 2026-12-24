@@ -63,7 +63,7 @@ def Attach()
   if &buftype != '' || file == '' || file =~ '^\a\+://' || line('$') > MAX_LINES
     return
   endif
-  var out = systemlist(shellescape(BIN) .. ' editor-path ' .. shellescape(file) .. ' 2>/dev/null')
+  var out = systemlist(shellescape(BIN) .. ' editor-path ' .. shellescape(file) .. (has('win32') ? ' 2>NUL' : ' 2>/dev/null'))
   if v:shell_error != 0 || len(out) != 2
     return
   endif

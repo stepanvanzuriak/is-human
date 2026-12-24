@@ -2,7 +2,7 @@
   "hooks": {
     "PostToolUse": [
       {
-        "matcher": "Edit|Write|NotebookEdit|Bash",
+        "matcher": "Edit|Write|NotebookEdit|Bash|PowerShell",
         "hooks": [
           { "type": "command", "command": "cd \"${CLAUDE_PROJECT_DIR:-.}\"; b=\"$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/is-human/bin/is-human\"; [ ! -x \"$b\" ] || \"$b\" agent-hook claude-code", "timeout": 10 }
         ]
@@ -10,7 +10,7 @@
     ],
     "PostToolUseFailure": [
       {
-        "matcher": "Bash",
+        "matcher": "Bash|PowerShell",
         "hooks": [
           { "type": "command", "command": "cd \"${CLAUDE_PROJECT_DIR:-.}\"; b=\"$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/is-human/bin/is-human\"; [ ! -x \"$b\" ] || \"$b\" agent-hook claude-code", "timeout": 10 }
         ]

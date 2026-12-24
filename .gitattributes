@@ -1,0 +1,2 @@
+# Shell scripts and embedded files must keep their line endings on Windows.
+* text=auto eol=lf

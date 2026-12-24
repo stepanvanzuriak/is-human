@@ -3,15 +3,19 @@ package ishuman
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
 	"github.com/stepanvanzuriak/is-human/src/adapters"
 	"github.com/stepanvanzuriak/is-human/src/fileutil"
 )
+
+var exeSuffix = map[bool]string{true: ".exe"}[runtime.GOOS == "windows"]
 
 // Global is what is-human keeps outside repositories: a copy of the program
 // for editors and agents to call, and a little memory for the setup screens.
@@ -29,11 +33,7 @@ func openGlobal() (*Global, error) {
 	if err != nil {
 		return nil, err
 	}
-	data := os.Getenv("XDG_DATA_HOME")
-	if !filepath.IsAbs(data) {
-		data = filepath.Join(home, ".local", "share")
-	}
-	g := &Global{dir: filepath.Join(data, "is-human")}
+	g := &Global{dir: dataDir(home)}
 	if r, err := findRepo("."); err == nil && r.installed() {
 		g.repo = r
 		g.adapts = append(adapters.Project(home, r.Root), setupScript{r.Root})
@@ -54,7 +54,7 @@ func (g *Global) path(parts ...string) string {
 	return filepath.Join(append([]string{g.dir}, parts...)...)
 }
 
-func (g *Global) binary() string { return g.path("bin", "is-human") }
+func (g *Global) binary() string { return g.path("bin", "is-human"+exeSuffix) }
 
 func (g *Global) save() error {
 	data, err := json.MarshalIndent(g, "", "  ")
@@ -176,7 +176,18 @@ func (g *Global) cleanUp() error {
 	if len(g.otherRepos("")) > 0 {
 		return os.RemoveAll(g.path("bin"))
 	}
-	return os.RemoveAll(g.dir)
+	err := fileutil.Retry(func() error { return os.RemoveAll(g.dir) })
+	if self, e := os.Executable(); err != nil && sharedProgram && e == nil && inDir(self, g.dir) {
+		// Windows does not let a program delete itself.
+		fmt.Printf("  You can now delete the folder with this program: %s\n", g.dir)
+		return nil
+	}
+	return err
+}
+
+func inDir(path, dir string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && !strings.HasPrefix(rel, "..")
 }
 
 // newClones is an adapter for git itself: a template directory gives every
@@ -219,7 +230,7 @@ func (c newClones) Connect(bin string) error {
 		return err
 	}
 	for _, name := range hookNames {
-		if err := fileutil.WriteAtomic(filepath.Join(c.template(), "hooks", name), hookText(name, bin), 0o755); err != nil {
+		if err := fileutil.WriteAtomic(filepath.Join(c.template(), "hooks", name), hookText(name, filepath.ToSlash(bin)), 0o755); err != nil {
 			return err
 		}
 	}

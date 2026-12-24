@@ -97,6 +97,11 @@ func isDir(path string) bool {
 	return err == nil && st.IsDir()
 }
 
+func isFile(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.Mode().IsRegular()
+}
+
 // envDir returns the directory in an environment variable, or a default.
 func envDir(name, fallback string) string {
 	if d := os.Getenv(name); filepath.IsAbs(d) {

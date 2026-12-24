@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/stepanvanzuriak/is-human/src/fileutil"
@@ -142,7 +141,7 @@ func (r *Repo) statePath(path string) string {
 
 func (r *Repo) load(path string) ([]Line, bool) {
 	var s fileState
-	data, err := os.ReadFile(r.statePath(path))
+	data, err := readShared(r.statePath(path))
 	if err != nil || json.Unmarshal(data, &s) != nil {
 		return nil, false
 	}
@@ -159,30 +158,6 @@ func (r *Repo) save(path string, lines []Line) error {
 
 // --- watcher process control ---
 
-// lockWatcher returns nil, nil if another watcher already holds the lock.
-func (r *Repo) lockWatcher() (*os.File, error) {
-	f, err := os.OpenFile(r.state("lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return f, nil
-}
-
-func (r *Repo) running() bool {
-	f, err := r.lockWatcher()
-	if f != nil {
-		f.Close()
-	}
-	return err == nil && f == nil
-}
-
 // ensure starts the watcher in the background unless it is already running.
 func (r *Repo) ensure() error {
 	for _, d := range []string{"files", "req", "tmp", "cmd"} {
@@ -194,20 +169,21 @@ func (r *Repo) ensure() error {
 		return nil
 	}
 	os.Remove(r.state("ready"))
-	log, err := os.OpenFile(r.state("watcher.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err := os.MkdirAll(filepath.Dir(r.logPath()), 0o700); err != nil {
+		return err
+	}
+	log, err := os.OpenFile(r.logPath(), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
 	defer log.Close()
-	cmd := exec.Command(r.binary(), "watch")
-	cmd.Dir = r.Root
-	cmd.Env = cleanEnv()
-	cmd.Stdout, cmd.Stderr = log, log
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	return cmd.Process.Release()
+	return startDetached(func() *exec.Cmd {
+		cmd := exec.Command(r.program(), "watch")
+		cmd.Dir = r.Root
+		cmd.Env = cleanEnv()
+		cmd.Stdout, cmd.Stderr = log, log
+		return cmd
+	})
 }
 
 func waitFor(limit time.Duration, done func() bool) bool {
@@ -237,7 +213,8 @@ func (r *Repo) ask(q Request) bool {
 	data, _ := json.Marshal(q)
 	id := fmt.Sprintf("%d-%d", time.Now().UnixNano(), os.Getpid())
 	tmp, req := r.state("tmp", id), r.state("req", id)
-	if os.WriteFile(tmp, data, 0o600) != nil || os.Rename(tmp, req) != nil {
+	if os.WriteFile(tmp, data, 0o600) != nil ||
+		fileutil.Retry(func() error { return os.Rename(tmp, req) }) != nil {
 		return false
 	}
 	ok := waitFor(2*time.Second, func() bool {

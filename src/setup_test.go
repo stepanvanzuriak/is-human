@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -26,6 +27,9 @@ type terminal struct {
 
 func (s *sandbox) terminal(name string, args ...string) *terminal {
 	s.t.Helper()
+	if runtime.GOOS == "windows" {
+		s.t.Skip("needs a pseudo-terminal")
+	}
 	cmd := exec.Command(name, args...)
 	cmd.Dir, cmd.Env = s.dir, s.env()
 	f, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 40, Cols: 140})
@@ -191,8 +195,18 @@ func (s *sandbox) callHook(file, event, payload string) {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	command := gjson.GetBytes(data, "hooks."+event+".0.hooks.0.command").String()
-	cmd := exec.Command("sh", "-c", command)
+	hook := gjson.GetBytes(data, "hooks."+event+".0.hooks.0")
+	s.hookCommand(payload, "sh", "-c", hook.Get("command").String())
+}
+
+func (s *sandbox) hookCommand(payload, name string, args ...string) {
+	s.t.Helper()
+	s.pipe(exec.Command(name, args...), payload)
+}
+
+// pipe gives a command its input and expects it to say nothing.
+func (s *sandbox) pipe(cmd *exec.Cmd, payload string) {
+	s.t.Helper()
 	cmd.Dir, cmd.Env = s.dir, s.env()
 	cmd.Stdin = strings.NewReader(payload)
 	if out, err := cmd.CombinedOutput(); err != nil || len(out) > 0 {
@@ -246,6 +260,36 @@ func TestProjectHookIsSilentWithoutIsHuman(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.callHook(claudeFile, "PostToolUse", `{"tool_name":"Bash"}`)
+}
+
+// codexOnWindows is a command for cmd and PowerShell that sh understands too.
+func codexOnWindows(s *sandbox) string {
+	s.t.Helper()
+	s.run(testBin, "connect", "codex")
+	data, err := os.ReadFile(filepath.Join(s.dir, codexFile))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return gjson.GetBytes(data, "hooks.PostToolUse.0.hooks.0.commandWindows").String()
+}
+
+func patchReport(s *sandbox, file string) string {
+	return fmt.Sprintf(`{"hook_event_name":"PostToolUse","tool_name":"apply_patch","cwd":%q,"tool_input":{"command":"*** Add File: %s\n"}}`, s.dir, file)
+}
+
+func TestCodexCommandForWindows(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t, withTools)
+	command := codexOnWindows(s)
+	time.Sleep(3 * time.Second)
+	s.write("agent.txt", "short agent line here\n")
+	s.hookCommand(patchReport(s, "agent.txt"), "sh", "-c", command)
+	s.run("git", "add", "agent.txt")
+	s.run("git", "commit", "-qm", "agent")
+	s.expect("HEAD", Counts{Agent: 1})
+
+	s.run(testBin, "uninstall", "--local")
+	s.hookCommand(patchReport(s, "agent.txt"), "sh", "-c", command) // silent
 }
 
 func TestEditorEvidenceBeatsACommandWindow(t *testing.T) {

@@ -24,6 +24,7 @@ type jsonHookAgent struct {
 	home    string // the tool's own directory, to detect it
 	hooks   []hook
 	files   func(hookInput) []string
+	windows string // command for Windows, for tools that do not run hooks with sh there
 }
 
 type hook struct{ event, matcher string }
@@ -47,8 +48,8 @@ func claudeCode(home, root string) jsonHookAgent {
 		info:    Info{ID: "claude-code", Name: "Claude Code", Gain: "marks its edits as agent"},
 		program: "claude", home: dir,
 		hooks: []hook{
-			{"PostToolUse", "Edit|Write|NotebookEdit|Bash"},
-			{"PostToolUseFailure", "Bash"}, // a failed command may have changed files
+			{"PostToolUse", "Edit|Write|NotebookEdit|Bash|PowerShell"},
+			{"PostToolUseFailure", "Bash|PowerShell"}, // a failed command may have changed files
 		},
 		files: func(in hookInput) []string {
 			return []string{in.ToolInput.FilePath, in.ToolInput.NotebookPath}
@@ -73,6 +74,8 @@ func codex(home, root string) jsonHookAgent {
 			}
 			return patchedFiles(in.ToolInput.Command)
 		},
+		// Works in cmd and PowerShell alike, as git runs its aliases with sh.
+		windows: `git -c "alias.is-human-hook=!git is-human agent-hook codex 2>/dev/null || :" is-human-hook`,
 	}
 	return a.in(root, ".codex", dir, "hooks.json")
 }
@@ -108,7 +111,7 @@ func (a jsonHookAgent) Report(payload []byte) (Report, error) {
 		return Report{}, err
 	}
 	rep := Report{Dir: in.Cwd, ID: in.ID}
-	if in.Tool == "Bash" {
+	if in.Tool == "Bash" || in.Tool == "PowerShell" {
 		rep.Command = CommandEnded
 		if in.Event == "PreToolUse" {
 			rep.Command = CommandStarts
@@ -188,6 +191,7 @@ type found struct {
 	path    string // in the JSON document
 	hook    hook
 	command string
+	windows string
 }
 
 // ours lists our hook commands in the order they appear.
@@ -207,7 +211,7 @@ func (a jsonHookAgent) ours(data []byte) (list []found) {
 				if len(hooks) > 1 {
 					p += fmt.Sprintf(".hooks.%d", h)
 				}
-				list = append(list, found{p, hook{event.String(), group.Get("matcher").String()}, c})
+				list = append(list, found{p, hook{event.String(), group.Get("matcher").String()}, c, entry.Get("commandWindows").String()})
 			}
 		}
 		return true
@@ -226,7 +230,7 @@ func (a jsonHookAgent) upToDate(data []byte) bool {
 		return false
 	}
 	for _, f := range list {
-		if f.command != a.command() || !slices.Contains(a.hooks, f.hook) {
+		if f.command != a.command() || f.windows != a.windows || !slices.Contains(a.hooks, f.hook) {
 			return false
 		}
 	}
@@ -247,17 +251,16 @@ func (a jsonHookAgent) Connect(string) error {
 	if data == nil {
 		data = []byte("{}")
 	}
-	command, err := json.Marshal(a.command())
-	if err != nil {
-		return err
+	command := `"command": ` + jsonText(a.command())
+	if a.windows != "" {
+		command += `, "commandWindows": ` + jsonText(a.windows)
 	}
-	command = bytes.ReplaceAll(command, []byte(`\u003e`), []byte(">")) // readable, and equally valid
 	var events []string
 	for _, h := range a.hooks {
 		group := fmt.Sprintf(`{
         "matcher": %q,
         "hooks": [
-          { "type": "command", "command": %s, "timeout": 10 }
+          { "type": "command", %s, "timeout": 10 }
         ]
       }`, h.matcher, command)
 		list := "[\n      " + group + "\n    ]"
@@ -282,6 +285,12 @@ func (a jsonHookAgent) Connect(string) error {
 		return fmt.Errorf("could not add hooks to %s; it was left alone", a.info.File)
 	}
 	return a.write(data)
+}
+
+// jsonText quotes a string and keeps it readable: > need not be escaped.
+func jsonText(s string) string {
+	data, _ := json.Marshal(s) // cannot fail for a string
+	return strings.ReplaceAll(string(data), `\u003e`, ">")
 }
 
 // appendKey adds a member at the end of a JSON object, on its own line.

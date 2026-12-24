@@ -70,7 +70,7 @@ func (r *Repo) install() error {
 			return errors.New("the running watcher did not stop")
 		}
 	}
-	if err := fileutil.CopySelf(r.binary()); err != nil {
+	if err := r.installProgram(); err != nil {
 		return err
 	}
 	hooks := filepath.Join(r.Common, "hooks")
@@ -99,7 +99,7 @@ func (r *Repo) install() error {
 		return err
 	}
 	if !waitFor(10*time.Second, r.ready) {
-		return fmt.Errorf("the watcher did not start; see %s", r.state("watcher.log"))
+		return fmt.Errorf("the watcher did not start; see %s", r.logPath())
 	}
 	return nil
 }
@@ -126,6 +126,9 @@ func (r *Repo) uninstall() error {
 	r.git("config", "--local", "--remove-section", "is-human") // fails if there is none
 	if r.config("alias.is-human") == gitAlias {
 		r.git("config", "--local", "--unset", "alias.is-human")
+	}
+	if sharedProgram { // elsewhere it is in the folder below
+		fileutil.Retry(func() error { return os.Remove(r.logPath()) })
 	}
 	if err := os.RemoveAll(r.state()); err != nil {
 		return err

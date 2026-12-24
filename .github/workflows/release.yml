@@ -21,10 +21,12 @@ jobs:
           CGO_ENABLED: "0"
         run: |
           mkdir dist
-          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            exe=
+            [ "${target%/*}" != windows ] || exe=.exe
             GOOS=${target%/*} GOARCH=${target#*/} go build -trimpath \
               -ldflags "-s -w -X github.com/stepanvanzuriak/is-human/src.version=$GITHUB_REF_NAME" \
-              -o "dist/is-human_${target%/*}_${target#*/}" .
+              -o "dist/is-human_${target%/*}_${target#*/}$exe" .
           done
           cd dist && sha256sum is-human_* > checksums.txt
       - name: Publish

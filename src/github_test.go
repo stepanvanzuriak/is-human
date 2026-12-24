@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -180,8 +181,16 @@ func TestReportSetupChecklist(t *testing.T) {
 	}
 }
 
+// linuxRunner skips tests of what the workflow does, which runs on Linux only.
+func linuxRunner(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the workflow does not run on Windows")
+	}
+}
+
 func TestReportsFromPushToPublishedPage(t *testing.T) {
 	t.Parallel()
+	linuxRunner(t)
 	dev, bare := remote(t)
 	dev.run(testBin, "report", "--github", "pr,badge,page")
 	dev.run("git", "add", ".")

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +18,7 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
-	testBin = filepath.Join(dir, "is-human")
+	testBin = filepath.Join(dir, "is-human"+exeSuffix)
 	// Without version control details, so that tests run on a release tag do not
 	// take this for the released version and look for its downloads.
 	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", testBin, "..").CombinedOutput(); err != nil {
@@ -42,13 +43,14 @@ func (s *sandbox) env() []string {
 	var env []string
 	for _, kv := range os.Environ() {
 		switch name, _, _ := strings.Cut(kv, "="); name {
-		case "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "VIMINIT", "TERM", "CI":
+		case "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "VIMINIT", "TERM", "CI",
+			"HOME", "USERPROFILE", "LOCALAPPDATA":
 		default:
 			env = append(env, kv)
 		}
 	}
 	env = append(env, s.extra...)
-	return append(env, "HOME="+s.home, "TERM=xterm-256color",
+	return append(env, "HOME="+s.home, "USERPROFILE="+s.home, "LOCALAPPDATA="+filepath.Join(s.home, "local"), "TERM=xterm-256color",
 		"GIT_CONFIG_GLOBAL="+filepath.Join(s.home, ".gitconfig"), "GIT_CONFIG_SYSTEM=/dev/null",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com",
 		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com", "GIT_EDITOR=true")
@@ -116,6 +118,8 @@ func newSandbox(t *testing.T, before func(*sandbox)) *sandbox {
 		if s.r.installed() {
 			s.run(testBin, "uninstall", "--local")
 		}
+		s.r.ask(Request{Kind: "stop"})
+		waitFor(5*time.Second, func() bool { return !s.r.running() })
 	})
 	// A tiny edit ends the warm-up, during which speed is not trusted.
 	s.write("warm.txt", "x\n")
@@ -244,7 +248,10 @@ func TestWatcherRestartsAndGapsAreUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.run("kill", "-9", string(pid))
+	n, _ := strconv.Atoi(string(pid))
+	if p, err := os.FindProcess(n); err != nil || p.Kill() != nil {
+		t.Fatalf("could not end the watcher %q", pid)
+	}
 	waitFor(2*time.Second, func() bool { return !s.r.running() })
 	s.write("a.txt", block("a", 10)+block("gap", 5))
 	s.run("git", "add", ".") // restarts the watcher
@@ -299,4 +306,27 @@ func TestMarkAgentKeepsTypedAndSurvivesAmend(t *testing.T) {
 	s.expect("HEAD", Counts{Typed: 1, Agent: 6, Inserted: 4})
 	s.run(testBin, "mark", "agent", "HEAD")
 	s.expect("HEAD", Counts{Typed: 1, Agent: 10})
+}
+
+func TestExtraWorktree(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t, nil)
+	dir := filepath.Join(t.TempDir(), "tree")
+	s.run("git", "worktree", "add", "-q", "-b", "side", dir)
+	r, err := findRepo(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !waitFor(5*time.Second, r.ready) {
+		t.Fatal("not watched")
+	}
+	w := &sandbox{t: t, dir: dir, home: s.home, r: r}
+	w.write("warm.txt", "x\nworktree\n") // ends the warm-up
+	time.Sleep(600 * time.Millisecond)
+	w.run("git", "commit", "-qam", "warm")
+	w.write("bulk.txt", block("w", 30))
+	w.run("git", "add", ".")
+	w.run("git", "commit", "-qm", "in worktree")
+	w.expect("HEAD", Counts{Inserted: 30})
+	r.ask(Request{Kind: "stop"})
 }
