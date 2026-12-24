@@ -139,7 +139,11 @@ func (w *watcher) handle(req string) (stop bool) {
 	defer fileutil.Retry(func() error { return os.Remove(req) }) // tells the sender we are done
 	var q Request
 	data, err := os.ReadFile(req)
-	if err != nil || json.Unmarshal(data, &q) != nil {
+	if err == nil {
+		err = json.Unmarshal(data, &q)
+	}
+	if err != nil {
+		log.Print("lost request: ", err)
 		return false
 	}
 	switch q.Kind {

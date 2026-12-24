@@ -82,6 +82,23 @@ func TestCodexCommandInBothShells(t *testing.T) {
 	s.expect("HEAD", Counts{Agent: 2})
 }
 
+func TestNoRequestIsLost(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t, nil)
+	for range 500 {
+		if !s.r.ask(Request{Kind: "flush"}) {
+			t.Error("no answer")
+		}
+	}
+	log, err := os.ReadFile(filepath.Join(s.home, "local", "is-human", "logs", s.r.id()+".log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(log), "lost request"); n > 0 {
+		t.Errorf("%d of 500 were lost:\n%.600s", n, log)
+	}
+}
+
 func TestProgramRemovesItself(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t, nil)
