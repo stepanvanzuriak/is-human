@@ -143,9 +143,13 @@ func startDetached(command func() *exec.Cmd) error {
 func leaveRepo() error { return os.Chdir(ownDataDir()) }
 
 // readShared reads a file without getting in the way of programs that replace
-// or delete it meanwhile.
+// or delete it meanwhile, and waits for those that do not share it.
 func readShared(path string) ([]byte, error) {
-	h, err := openShared(path, windows.GENERIC_READ, windows.FILE_ATTRIBUTE_NORMAL)
+	var h windows.Handle
+	err := fileutil.Retry(func() (err error) {
+		h, err = openShared(path, windows.GENERIC_READ, windows.FILE_ATTRIBUTE_NORMAL)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}

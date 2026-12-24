@@ -138,7 +138,7 @@ func (w *watcher) gitBusy() bool {
 func (w *watcher) handle(req string) (stop bool) {
 	defer fileutil.Retry(func() error { return os.Remove(req) }) // tells the sender we are done
 	var q Request
-	data, err := os.ReadFile(req)
+	data, err := readShared(req)
 	if err == nil {
 		err = json.Unmarshal(data, &q)
 	}
@@ -193,7 +193,7 @@ func (w *watcher) changedSince(since time.Time, visit func(path string)) {
 		if err != nil || info.ModTime().Before(since) {
 			continue
 		}
-		data, err := os.ReadFile(w.repo.state("files", e.Name()))
+		data, err := readShared(w.repo.state("files", e.Name()))
 		if err == nil && json.Unmarshal(data, &s) == nil {
 			visit(s.Path)
 		}
@@ -356,7 +356,7 @@ func (w *watcher) resync() error {
 	}
 	for _, e := range entries {
 		var s fileState
-		data, err := os.ReadFile(w.repo.state("files", e.Name()))
+		data, err := readShared(w.repo.state("files", e.Name()))
 		if err == nil && json.Unmarshal(data, &s) == nil {
 			paths[s.Path] = true
 		}

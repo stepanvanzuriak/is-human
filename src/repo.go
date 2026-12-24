@@ -141,7 +141,7 @@ func (r *Repo) statePath(path string) string {
 
 func (r *Repo) load(path string) ([]Line, bool) {
 	var s fileState
-	data, err := os.ReadFile(r.statePath(path))
+	data, err := readShared(r.statePath(path))
 	if err != nil || json.Unmarshal(data, &s) != nil {
 		return nil, false
 	}
