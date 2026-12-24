@@ -1,0 +1,1 @@
+{"v":1,"files":{".github/workflows/ci.yml":{"typed":0,"inserted":0,"agent":1,"moved":0,"unknown":0},"src/e2e_test.go":{"typed":0,"inserted":0,"agent":23,"moved":1,"unknown":0},"src/policy_test.go":{"typed":0,"inserted":2,"agent":10,"moved":0,"unknown":0},"src/windows_test.go":{"typed":0,"inserted":0,"agent":11,"moved":0,"unknown":0}}}
