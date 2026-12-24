@@ -25,7 +25,7 @@ jobs:
         with:
           go-version: stable
           cache: false
-      - run: go install github.com/stepanvanzuriak/is-human@latest
+      - run: go install .
       - name: Write the report
         env:
           BASE: origin/${{ github.base_ref }}
@@ -63,7 +63,7 @@ jobs:
         with:
           go-version: stable
           cache: false
-      - run: go install github.com/stepanvanzuriak/is-human@latest
+      - run: go install .
       - name: Update the report branch
         env:
           GH_TOKEN: ${{ github.token }}

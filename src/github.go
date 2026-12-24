@@ -196,7 +196,7 @@ func (g github) apply(r *Repo, parts []string, ask bool) error {
 		}
 		done("GitHub reports are off, and sharing is off for this clone")
 	} else {
-		text := workflow(parts, r.defaultBranch())
+		text := workflow(parts, r.defaultBranch(), r.isOurOwn())
 		if old, _ := os.ReadFile(path); string(old) != text {
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 				return err
@@ -248,10 +248,23 @@ func (r *Repo) defaultBranch() string {
 	return "main"
 }
 
-func workflow(parts []string, branch string) string {
+const modulePath = "github.com/stepanvanzuriak/is-human"
+
+// isOurOwn reports whether this is the is-human project itself. Its workflow
+// builds the code at hand, so that changes show up without being published.
+func (r *Repo) isOurOwn() bool {
+	data, err := os.ReadFile(filepath.Join(r.Root, "go.mod"))
+	return err == nil && strings.HasPrefix(string(data), "module "+modulePath+"\n")
+}
+
+func workflow(parts []string, branch string, ownCode bool) string {
 	version := released()
 	if version == "" {
 		version = "latest"
+	}
+	source := modulePath + "@" + version
+	if ownCode {
+		source = "."
 	}
 	comment, policy := slices.Contains(parts, "pr"), slices.Contains(parts, "policy")
 	var publish []string
@@ -274,7 +287,7 @@ func workflow(parts []string, branch string) string {
 		}
 	}
 	return strings.NewReplacer("@PARTS@", strings.Join(parts, " "), "@PUBLISH@", strings.Join(publish, " "),
-		"@BRANCH@", "'"+strings.ReplaceAll(branch, "'", "''")+"'", "@VERSION@", version).Replace(b.String())
+		"@BRANCH@", "'"+strings.ReplaceAll(branch, "'", "''")+"'", "@SOURCE@", source).Replace(b.String())
 }
 
 // --- README badge ---

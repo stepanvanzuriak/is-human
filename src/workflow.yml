@@ -32,7 +32,7 @@ jobs:
         with:
           go-version: stable
           cache: false
-      - run: go install github.com/stepanvanzuriak/is-human@@VERSION@
+      - run: go install @SOURCE@
       - name: Write the report
         env:
           BASE: origin/${{ github.base_ref }}
@@ -83,7 +83,7 @@ jobs:
         with:
           go-version: stable
           cache: false
-      - run: go install github.com/stepanvanzuriak/is-human@@VERSION@
+      - run: go install @SOURCE@
       - name: Update the report branch
         env:
           GH_TOKEN: ${{ github.token }}

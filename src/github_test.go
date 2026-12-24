@@ -96,6 +96,21 @@ func TestBadgeHasEveryPartInsideTheCard(t *testing.T) {
 	}
 }
 
+func TestOnlyOurOwnWorkflowBuildsFromSource(t *testing.T) {
+	r, err := findRepo(".")
+	if err != nil || !r.isOurOwn() {
+		t.Skip("not running in the is-human repository")
+	}
+	if (&Repo{Root: t.TempDir()}).isOurOwn() {
+		t.Error("another project was taken for ours")
+	}
+	parts := []string{"pr", "badge"}
+	own, other := workflow(parts, "main", true), workflow(parts, "main", false)
+	if strings.Count(own, "run: go install .\n") != 2 || strings.Count(other, "run: go install "+modulePath+"@") != 2 {
+		t.Errorf("own:\n%s\nother:\n%s", own, other)
+	}
+}
+
 func TestSharesAddUp(t *testing.T) {
 	for want, values := range map[string][]int{
 		"0% 0% 99% 1% 0%":   {0, 0, 6030, 59, 0},
