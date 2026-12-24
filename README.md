@@ -157,7 +157,7 @@ there on each save; `src/adapters/vim/is_human.vim` is a complete example.
 - Without a connected editor, save often or use auto-save: one big save after a long pause is
   `unknown`.
 - Repositories that set `core.hooksPath` (such as Husky's) are not supported.
-- Linux is tested. macOS should work but is untested. Windows is not supported.
+- Linux is tested on every change, macOS once a week. Windows is not supported.
 
 ## Development
 
