@@ -115,7 +115,7 @@ func (github) detect(r *Repo) string { return githubSlug(r.config("remote.origin
 func (github) parts() []part {
 	return []part{
 		{"pr", "Pull request comment", "who wrote what in each PR, updated on every push", workflowPath, false},
-		{"badge", "README badge", "share of typed lines in the project", "README.md", false},
+		{"badge", "README badge", "a small graph of typed, inserted and agent lines", "README.md", false},
 		{"page", "Report page", "totals by month and file, rendered by GitHub", reportBranch + " branch", false},
 		{"policy", "Require data", "a check that fails for PR commits without data", "CONTRIBUTING.md, " + scriptPath, true},
 	}
@@ -284,7 +284,7 @@ func badgeLine(slug string, page bool) string {
 	if page {
 		link = "https://github.com/" + slug + "/blob/" + reportBranch + "/README.md"
 	}
-	return fmt.Sprintf("[![typed by a person](https://github.com/%s/raw/%s/badge.svg)](%s)", slug, reportBranch, link)
+	return fmt.Sprintf("[![How this code was written](https://github.com/%s/raw/%s/badge.svg)](%s)", slug, reportBranch, link)
 }
 
 func (r *Repo) readme() string {
@@ -352,19 +352,15 @@ func placeBadge(text, badge string) string {
 	if title < 0 {
 		return badge + eol + eol + text
 	}
-	at := title + 1
-	for at < len(lines) && lines[at] == "" {
-		at++
-	}
-	if at < len(lines) && strings.HasPrefix(lines[at], "[![") { // join existing badges
-		for at < len(lines) && strings.HasPrefix(lines[at], "[![") {
-			at++
+	last := title // or the last of the badges under it
+	for i := title + 1; i < len(lines) && (lines[i] == "" || strings.HasPrefix(lines[i], "[![")); i++ {
+		if lines[i] != "" {
+			last = i
 		}
-		return strings.Join(slices.Insert(lines, at, badge), eol)
 	}
 	add := []string{"", badge}
-	if title+1 < len(lines) && lines[title+1] != "" {
-		add = append(add, "") // keep the badge out of the first paragraph
+	if last+1 < len(lines) && lines[last+1] != "" {
+		add = append(add, "") // keep the graph out of the next paragraph
 	}
-	return strings.Join(slices.Insert(lines, title+1, add...), eol)
+	return strings.Join(slices.Insert(lines, last+1, add...), eol)
 }

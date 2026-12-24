@@ -337,21 +337,129 @@ func (r *Repo) page(total Note, missing, commits int, notes map[string]Note) (st
 	return b.String(), nil
 }
 
-func badgeSVG(c Counts) string {
-	value := "no data"
-	if c.total() > 0 {
-		value = fmt.Sprintf("%d%%", percent(c.Typed, c.total()))
+// shares rounds percentages so that they add up to 100, and shows parts that
+// would round to nothing as "<1%".
+func shares(values []int) []string {
+	total := 0
+	for _, v := range values {
+		total += v
 	}
-	const label = "typed by a person"
-	lw, vw := 7*len(label)-4, 7*len(value)+12
-	return fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="%[1]d" height="20" role="img" aria-label="%[4]s: %[5]s">
-<title>%[4]s: %[5]s</title>
-<clipPath id="r"><rect width="%[1]d" height="20" rx="3"/></clipPath>
-<g clip-path="url(#r)"><rect width="%[2]d" height="20" fill="#555"/><rect x="%[2]d" width="%[3]d" height="20" fill="#1f6feb"/></g>
-<g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11">
-<text x="%[6]d" y="14" textLength="%[7]d">%[4]s</text><text x="%[8]d" y="14">%[5]s</text></g>
+	whole, order, left := make([]int, len(values)), make([]int, len(values)), 100
+	for i, v := range values {
+		order[i] = i
+		if total > 0 {
+			whole[i] = v * 100 / total
+		}
+		left -= whole[i]
+	}
+	sort.SliceStable(order, func(a, b int) bool {
+		return values[order[a]]*100%max(total, 1) > values[order[b]]*100%max(total, 1)
+	})
+	out := make([]string, len(values))
+	for n, i := range order {
+		if total > 0 && n < left {
+			whole[i]++
+		}
+		out[i] = fmt.Sprintf("%d%%", whole[i])
+		if whole[i] == 0 && values[i] > 0 {
+			out[i] = "<1%"
+		}
+	}
+	return out
+}
+
+// textWidth estimates the width of a legend entry in Arial at 11px.
+func textWidth(s string) (w float64) {
+	for _, r := range s {
+		switch r {
+		case 'i', 'l':
+			w += 2.4
+		case 't', ' ', 'r':
+			w += 3.3
+		case 'm', '%':
+			w += 9.5
+		case 'w':
+			w += 7.9
+		case 's', 'v', 'y', 'k':
+			w += 5.5
+		default:
+			w += 6.1
+		}
+	}
+	return w
+}
+
+// badgeSVG draws a small stacked bar with a legend. It brings its own dark
+// background, because an image cannot tell which theme GitHub is using.
+func badgeSVG(c Counts) string {
+	parts := []struct {
+		name, color string
+		n           int
+	}{
+		{"typed", "#338ced", c.Typed},
+		{"inserted", "#e76624", c.Inserted},
+		{"agent", "#00a888", c.Agent},
+		{"moved", "#9c9c9c", c.Moved}, // grays: these do not say who wrote it
+		{"unknown", "#5a5a5a", c.Unknown},
+	}
+	const title, pad, gap = "How this code was written", 12, 2
+	var values []int
+	drawn := 0
+	for _, p := range parts {
+		values = append(values, p.n)
+		if p.n > 0 {
+			drawn++
+		}
+	}
+	percents := shares(values)
+
+	var legend, summary strings.Builder
+	x := float64(pad)
+	for i, p := range parts {
+		text := p.name + " " + percents[i]
+		w := textWidth(text)
+		fmt.Fprintf(&legend, `<circle cx="%.1f" cy="51" r="4" fill="%s"/><text x="%.1f" y="55" textLength="%.1f">%s</text>`+"\n",
+			x+4, p.color, x+13, w, strings.ReplaceAll(text, "<", "&lt;"))
+		x += 13 + w + 14
+		if i > 0 {
+			summary.WriteString(", ")
+		}
+		summary.WriteString(strings.ReplaceAll(text, "<", "&lt;"))
+	}
+	width := x - 14 + pad
+
+	var bar strings.Builder
+	total, lines := c.total(), "no data yet"
+	if total > 0 {
+		lines = fmt.Sprintf("%d lines", total)
+		const least = 3.0 // keeps small parts visible
+		room := width - 2*pad - gap*float64(drawn-1) - least*float64(drawn)
+		at := float64(pad)
+		for _, p := range parts {
+			if p.n == 0 {
+				continue
+			}
+			w := least + room*float64(p.n)/float64(total)
+			fmt.Fprintf(&bar, `<rect x="%.1f" y="29" width="%.1f" height="8" fill="%s"/>`+"\n", at, w, p.color)
+			at += w + gap
+		}
+	} else {
+		summary.Reset()
+		summary.WriteString(lines)
+		fmt.Fprintf(&bar, `<rect x="%d" y="29" width="%.1f" height="8" fill="#333"/>`+"\n", pad, width-2*pad)
+	}
+	return fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="%.0[1]f" height="66" viewBox="0 0 %.0[1]f 66" role="img" aria-label="%[2]s: %[3]s">
+<title>%[2]s: %[3]s</title>
+<clipPath id="bar"><rect x="%[4]d" y="29" width="%.1[5]f" height="8" rx="4"/></clipPath>
+<rect width="100%%" height="66" rx="6" fill="#191919"/>
+<g font-family="Helvetica,Arial,Liberation Sans,sans-serif" font-size="11" fill="#efefef">
+<text x="%[4]d" y="19">%[2]s</text>
+<text x="%.1[6]f" y="19" text-anchor="end" fill="#9c9c9c">%[7]s</text>
+<g clip-path="url(#bar)">
+%[8]s</g>
+%[9]s</g>
 </svg>
-`, lw+vw, lw, vw, label, value, lw/2, lw-12, lw+vw/2)
+`, width, title, summary.String(), pad, width-2*pad, width-pad, lines, bar.String(), legend.String())
 }
 
 const reportMessage = "Update is-human report"

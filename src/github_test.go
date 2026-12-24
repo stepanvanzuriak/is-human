@@ -53,12 +53,66 @@ func TestBadgeIsKeptOutOfTheFirstParagraph(t *testing.T) {
 	}
 }
 
+func TestBadgeHasEveryPartInsideTheCard(t *testing.T) {
+	for _, c := range []Counts{{}, {Typed: 1, Agent: 9999}, {Typed: 1, Inserted: 1, Agent: 1, Moved: 1, Unknown: 1}, {Agent: 6030, Moved: 59}} {
+		svg := badgeSVG(c)
+		var doc struct {
+			Width float64 `xml:"width,attr"`
+			Group struct {
+				Bar struct {
+					Rects []struct {
+						X     float64 `xml:"x,attr"`
+						Width float64 `xml:"width,attr"`
+					} `xml:"rect"`
+				} `xml:"g"`
+				Texts []struct {
+					X     float64 `xml:"x,attr"`
+					Width float64 `xml:"textLength,attr"`
+				} `xml:"text"`
+			} `xml:"g"`
+		}
+		if err := xml.Unmarshal([]byte(svg), &doc); err != nil || strings.Contains(svg, "%!") {
+			t.Fatalf("invalid image: %v\n%s", err, svg)
+		}
+		parts := 0
+		for _, n := range []int{c.Typed, c.Inserted, c.Agent, c.Moved, c.Unknown} {
+			if n > 0 {
+				parts++
+			}
+		}
+		rects := doc.Group.Bar.Rects
+		if len(rects) != max(parts, 1) || len(doc.Group.Texts) != 7 { // title, line count, five parts
+			t.Fatalf("missing parts:\n%s", svg)
+		}
+		last := rects[len(rects)-1]
+		if end := last.X + last.Width; end < doc.Width-12.6 || end > doc.Width-11.4 {
+			t.Errorf("the bar ends at %.1f of %.1f", end, doc.Width)
+		}
+		for _, x := range doc.Group.Texts {
+			if x.X+x.Width > doc.Width {
+				t.Errorf("text leaves the card:\n%s", svg)
+			}
+		}
+	}
+}
+
+func TestSharesAddUp(t *testing.T) {
+	for want, values := range map[string][]int{
+		"0% 0% 99% 1% 0%":   {0, 0, 6030, 59, 0},
+		"34% 33% 33% 0% 0%": {1, 1, 1, 0, 0},
+		"<1% 0% 100% 0% 0%": {1, 0, 9999, 0, 0},
+		"0% 0% 0% 0% 0%":    {0, 0, 0, 0, 0},
+		"100% 0% 0% 0% 0%":  {7, 0, 0, 0, 0},
+	} {
+		if got := strings.Join(shares(values), " "); got != want {
+			t.Errorf("%v: %s, want %s", values, got, want)
+		}
+	}
+}
+
 func TestUntrustedNamesStayInTheirCell(t *testing.T) {
 	if got := code("a|b`<img>\n@x"); got != "`a\\|b?<img>?@x`" {
 		t.Errorf("got %s", got)
-	}
-	if err := xml.Unmarshal([]byte(badgeSVG(Counts{Typed: 2, Agent: 1})), new(any)); err != nil && err.Error() != "unknown type interface {}" {
-		t.Error(err)
 	}
 }
 
@@ -170,7 +224,7 @@ func TestReportsFromPushToPublishedPage(t *testing.T) {
 	if !strings.Contains(page, "`one.txt` | 20 |") || !strings.Contains(page, "`two.txt` | 10 |") {
 		t.Errorf("page:\n%s", page)
 	}
-	if svg := ci.run("git", "--git-dir", bare, "show", reportBranch+":badge.svg"); !strings.Contains(svg, "typed by a person: ") || strings.Contains(svg, "no data") {
+	if svg := ci.run("git", "--git-dir", bare, "show", reportBranch+":badge.svg"); !strings.Contains(svg, "agent ") || strings.Contains(svg, "no data") {
 		t.Errorf("badge:\n%s", svg)
 	}
 	t.Logf("%s\n%s", report, page)

@@ -1,7 +1,8 @@
 # is-human
 
 [![CI](https://github.com/stepanvanzuriak/is-human/actions/workflows/ci.yml/badge.svg)](https://github.com/stepanvanzuriak/is-human/actions/workflows/ci.yml)
-[![typed by a person](https://github.com/stepanvanzuriak/is-human/raw/is-human-report/badge.svg)](https://github.com/stepanvanzuriak/is-human/actions/workflows/is-human.yml)
+
+[![How this code was written](https://github.com/stepanvanzuriak/is-human/raw/is-human-report/badge.svg)](https://github.com/stepanvanzuriak/is-human/actions/workflows/is-human.yml)
 
 Estimates how much of each commit was typed by a person. It works with any
 language, and adds files to your project only for the options you choose.
@@ -94,7 +95,7 @@ This asks what to show, then writes the files for you to review and commit:
 
 - **Pull request comment**: a table of typed, inserted and agent lines per file,
   updated on every push. It is also in the workflow's summary.
-- **README badge**: the share of typed lines in the project.
+- **README badge**: a small graph of how the project was written.
 - **Report page**: totals by month and file, kept in a branch named
   `is-human-report`.
 
