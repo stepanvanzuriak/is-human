@@ -7,9 +7,12 @@
 # Made by "is-human connect setup-script"; run that again to update it.
 set -eu
 
-version=latest
+version=v0.1.1
 # SHA-256 of each download
-checksums=''
+checksums='caa1a38d7955741f0026e26af1cf1beb98d5f19be11f7e9d1caa4139fb9ccaf9  is-human_darwin_amd64
+91097b17a9ea09aee3988a4368402ea6b4b0760b3932406fad987ee33a7ec92f  is-human_darwin_arm64
+19fd23c789688aeffa3157e5294f52d5df40ea6fe963351042f738e30ccbfdfd  is-human_linux_amd64
+6fd39d2ee77cf4f04fee37b68a4cea14bbf9651eb54bd0d7475806cd9f8a74d7  is-human_linux_arm64'
 
 [ -z "${CI:-}" ] || exit 0 # nobody types code there
 cd "$(dirname "$0")/.."
